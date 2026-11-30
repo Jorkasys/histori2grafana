@@ -54,6 +54,7 @@ class HistorianError(RuntimeError):
 #  Настройки подключения
 # ---------------------------------------------------------------------------
 DEFAULTS: dict[str, Any] = {
+    "kind": "aveva",            # aveva | pi | pi_af
     "server": "",
     "port": None,
     "database": "Runtime",
@@ -73,8 +74,9 @@ DEFAULTS: dict[str, Any] = {
     "linked_server": "",
     "driver": "auto",           # auto | odbc | freetds
     "enabled": False,
+    "pi_attributes": "",
 }
-CHOICES = {"auth": ("sql", "windows"), "retrieval": ("delta", "cyclic"),
+CHOICES = {"kind": ("aveva", "pi", "pi_af"), "auth": ("sql", "windows"), "retrieval": ("delta", "cyclic"),
            "driver": ("auto", "odbc", "freetds")}
 LIMITS = {"poll_s": (1, 3600), "history_hours": (0, 24 * 366), "lag_s": (0, 3600),
           "overlap_s": (0, 86400), "resolution_ms": (100, 86_400_000), "port": (1, 65535)}
@@ -111,11 +113,23 @@ def normalize(raw: dict[str, Any] | None, *, strict: bool = True) -> dict[str, A
         out[key] = value
     # Пароль не обрезаем: пробелы по краям могут быть его частью
     out["password"] = "" if raw.get("password") is None else str(raw.get("password"))
-    out["database"] = out["database"] or "Runtime"
+    if out["kind"] == "aveva":
+        out["database"] = out["database"] or "Runtime"
+    else:
+        # PI uses the Windows identity of the process that runs the client provider.
+        out.update(auth="windows", user="", password="", retrieval="delta", linked_server="")
+        if out["kind"] == "pi_af":
+            out["include"], out["exclude"] = "", ""
+            if strict and out["server"]:
+                from .pi import af_attributes
+                if not out["database"]:
+                    raise HistorianError("Для PI OLEDB Enterprise укажите каталог PI AF")
+                af_attributes(out["pi_attributes"])
     return out
 
 
 LABELS = {
+    "kind": "Тип источника",
     "server": "Сервер", "port": "Порт", "database": "База", "auth": "Вход",
     "user": "Логин", "password": "Пароль", "include": "Какие теги копировать",
     "exclude": "Кроме тегов", "strings": "Строковые теги",
@@ -548,19 +562,25 @@ class Historian:
 
 async def check(config: dict[str, Any], *, minutes: int = 10, sample: int = 50,
                 dialect: Dialect | None = None, connect=None,
-                clock: Callable[[], datetime] | None = None) -> list[Step]:
+                clock: Callable[[], datetime] | None = None, historian_factory=None) -> list[Step]:
     """Проверка подключения по шагам: связь, теги под маски, чтение значений."""
     steps: list[Step] = []
     try:
-        historian = Historian(config, dialect=dialect, connect=connect)
+        if historian_factory is not None:
+            historian = historian_factory(config)
+        elif dialect is not None or connect is not None:
+            historian = Historian(config, dialect=dialect, connect=connect)
+        else:
+            historian = make_historian(config)
     except HistorianError as exc:
         return [Step("Настройки", False, str(exc))]
-    driver = {"odbc": "ODBC Driver for SQL Server", "freetds": "FreeTDS",
-              "test": "эмулятор"}[historian.driver]
+    driver = {"odbc": "ODBC Driver for SQL Server", "freetds": "FreeTDS", "test": "эмулятор",
+              "pi": "PI OLEDB Provider", "pi_af": "PI OLEDB Enterprise"}.get(historian.driver, historian.driver)
     started = time.monotonic()
     try:
         await historian.open()
     except HistorianError as exc:
+        await historian.close()
         return [Step(f"Подключение ({driver})", False, str(exc))]
     try:
         info = await historian.server_info()
@@ -625,6 +645,13 @@ async def check(config: dict[str, Any], *, minutes: int = 10, sample: int = 50,
         return steps
     finally:
         await historian.close()
+
+
+def make_historian(config: dict[str, Any]):
+    if config.get("kind") in ("pi", "pi_af"):
+        from .pi import PIHistorian
+        return PIHistorian(config)
+    return Historian(config)
 
 
 # ---------------------------------------------------------------------------

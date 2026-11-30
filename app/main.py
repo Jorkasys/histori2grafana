@@ -81,6 +81,8 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
 
     def merged(body: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         """Новые настройки поверх сохранённых. Пустой пароль значит «не менять»."""
+        if "kind" in body and body["kind"] != old["kind"]:
+            raise HTTPException(400, "Для другого типа Historian добавьте новый источник")
         raw = {**old, **{k: v for k, v in body.items() if k in DEFAULTS}}
         if not body.get("password"):
             raw["password"] = old.get("password", "")
@@ -105,7 +107,7 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
 
     @app.get("/api/sources")
     async def list_sources() -> dict[str, Any]:
-        return {"items": [{"id": source, "server": config["server"],
+        return {"items": [{"id": source, "server": config["server"], "kind": config["kind"],
                            "state": worker(source).state} for source, config in
                           (await all_configs()).items()]}
 
@@ -115,13 +117,17 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", source):
             raise HTTPException(400, "имя источника: 1–32 символа, латинские буквы, цифры, - и _; "
                                "первый символ — буква")
+        kind = body.get("kind", "aveva")
+        if kind not in ("aveva", "pi", "pi_af"):
+            raise HTTPException(400, "неизвестный тип источника Historian")
         async with source_lock:
             configs = await all_configs()
             if source in configs:
                 raise HTTPException(409, "такой источник уже есть")
             if len(configs) >= MAX_SOURCES:
                 raise HTTPException(400, f"допускается не больше {MAX_SOURCES} источников")
-            await db.save_setting(config_key(source), {"enabled": False})
+            await db.save_setting(config_key(source), {"enabled": False, "kind": kind,
+                                                       "database": "Runtime" if kind == "aveva" else ""})
         return {"id": source}
 
     @app.put("/api/settings")
@@ -140,7 +146,10 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
     @app.post("/api/test")
     async def test(body: dict[str, Any] = Body(default={}), source: str = "main") -> dict[str, Any]:
         config = merged(body, await saved_config(source))
-        steps = await check(config, **(check_options or {}))
+        options = dict(check_options or {})
+        if historian_factory is not None and not {"dialect", "connect"} & options.keys():
+            options.setdefault("historian_factory", historian_factory)
+        steps = await check(config, **options)
         return {"ok": all(s.ok for s in steps), "steps": [s.as_dict() for s in steps]}
 
     @app.post("/api/copy/start")

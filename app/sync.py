@@ -24,7 +24,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
 
-from .historian import Historian, HistorianError, Tag
+from .historian import Historian, HistorianError, Tag, make_historian
 
 log = logging.getLogger("sync")
 
@@ -43,7 +43,7 @@ def utcnow() -> datetime:
 class Copier:
     """Фоновое копирование одного Historian с собственными тегами и расписанием."""
 
-    def __init__(self, db, *, historian_factory: Callable[[dict], Historian] = Historian,
+    def __init__(self, db, *, historian_factory=make_historian,
                  clock: Callable[[], datetime] = utcnow, source: str = "main") -> None:
         self.db = db
         self.source = source
