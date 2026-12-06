@@ -212,6 +212,81 @@ async def test_reader_role_can_read_values_but_not_settings(test_settings):
         await conn.close()
 
 
+@pytest.mark.parametrize("start_explicitly", [False, True])
+def test_increasing_history_reloads_only_the_selected_source(test_settings, start_explicitly):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    older = now - timedelta(hours=2)
+    archived = now - timedelta(days=10)
+
+    class HistorianSource:
+        def __init__(self, _config):
+            pass
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def list_tags(self):
+            return [Tag("Weight")]
+
+        async def read(self, tags, start, end):
+            return [Point("Weight", older, 28.5, None, 0)] if start < older <= end else []
+
+    app = create_app(test_settings, historian_factory=HistorianSource)
+    db = app.state.db
+
+    async def seed_history():
+        ids = [(await db.upsert_tags([Tag("Weight")], source))["Weight"]
+               for source in ("main", "line2")]
+        await db.write_window(ids, archived - timedelta(minutes=1), archived,
+                              [(archived, tag_id, 27.5, None, 0) for tag_id in ids])
+        if db.timescale:
+            async with db.acquire() as conn:
+                await conn.fetch("SELECT compress_chunk(c, if_not_compressed => TRUE) "
+                                 "FROM show_chunks('tag_value', older_than => INTERVAL '7 days') AS c")
+        return ids
+
+    async def values():
+        async with db.acquire() as conn:
+            return [(r['tag_id'], r['ts'], r['value']) for r in await conn.fetch(
+                "SELECT tag_id, ts, value FROM tag_value ORDER BY tag_id, ts")]
+
+    with TestClient(app) as client:
+        client.post('/api/sources', json={'id': 'line2'}).raise_for_status()
+        assert client.put('/api/settings?source=line2', json={
+            'server': 'plant-b', 'history_hours': 48,
+        }).raise_for_status().json()['enabled'] is False
+        client.put('/api/settings', json={'server': 'plant-a', 'history_hours': 1}).raise_for_status()
+        first_id, second_id = client.portal.call(seed_history)
+        initial = [(first_id, archived, 27.5), (second_id, archived, 27.5)]
+
+        # Та же или меньшая глубина сохраняет архив и паузу в копировании.
+        for hours in (1, 0.5):
+            assert client.put('/api/settings', json={'history_hours': hours}).json()['enabled'] is False
+            assert client.portal.call(values) == initial
+        assert client.put('/api/settings', json={'history_hours': 3, 'server': ''}).status_code == 400
+        assert client.portal.call(values) == initial
+
+        if start_explicitly:
+            assert client.post('/api/copy/start').raise_for_status().json()['running'] is True
+            response = client.post('/api/copy/start', json={'history_hours': 3})
+        else:
+            response = client.put('/api/settings', json={'history_hours': 3})
+        response.raise_for_status()
+        assert client.get('/api/settings').json()['enabled'] is True
+        for _ in range(120):
+            status = client.get('/api/status').json()
+            if status['copy']['state'] == 'live' and status['copy']['cycles']:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(str(status))
+        assert client.portal.call(values) == [(first_id, older, 28.5), (second_id, archived, 27.5)]
+        assert client.portal.call(counts, db) == {'Weight': (1, 1), 'line2::Weight': (1, 1)}
+
+
 def test_api_flow(tmp_path, test_settings):
     now = datetime.now(timezone.utc)
     path = tmp_path / "runtime.sqlite"

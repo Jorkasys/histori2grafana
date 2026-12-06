@@ -193,7 +193,7 @@ export async function connectionPage(view) {
   const btnStart = el('button', { class: 'primary', type: 'button', onclick: () => startCopy() },
     running ? 'Сохранить и перезапустить копирование' : 'Сохранить и начать копирование');
   const btnSave = el('button', { class: 'link', type: 'button', onclick: () => save(),
-    hidden: running }, 'Сохранить, не запуская');
+    hidden: running }, 'Сохранить настройки');
 
   async function busy(button, text, fn) {
     const old = button.textContent;
@@ -236,7 +236,8 @@ export async function connectionPage(view) {
       f.password.value = '';
       f.password.placeholder = saved.password_set ? SAVED_PASSWORD : '';
       markSaved();
-      toast('Настройки сохранены. Копирование не запущено', 'ok');
+      toast(saved.enabled ? 'Настройки сохранены. Копирование запущено' : 'Настройки сохранены', 'ok');
+      if (saved.enabled) location.hash = `#/loading?${query}`;
     } catch (error) { fail(error); }
   }
 
@@ -342,9 +343,9 @@ export async function connectionPage(view) {
       el('div', { class: 'fields' },
         masks, excluded, attrs,
         field('poll_s', 'Забирать новые значения раз в, с', 'Обычно 5 секунд.'),
-        field('history_hours', 'Загрузить историю за последние, ч', 'Сколько прошлого ' +
-          'скопировать при первом запуске: 24 часа это сутки, 168 неделя, 0 только новые ' +
-          'значения.'),
+        field('history_hours', 'Загрузить историю за последние, ч', '24 часа — сутки, 168 — неделя, ' +
+          '0 — только новые значения. Увеличение сохранённого диапазона удалит скопированную ' +
+          'историю этого источника и запустит загрузку заново.'),
         el('label', { class: 'check wide' }, f.strings,
           'Копировать и строковые теги (имя рецепта, номер партии)'))),
 

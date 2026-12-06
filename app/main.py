@@ -91,6 +91,32 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
         except HistorianError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    async def apply_config(source: str, old: dict[str, Any], config: dict[str, Any]) -> Copier:
+        reload_history = config["history_hours"] > old["history_hours"] and (
+            bool(old["server"]) or await db.has_copy_history(source))
+        copier = worker(source)
+        was_running = copier.running
+        if reload_history:
+            if not config["server"]:
+                raise HTTPException(400, "Укажите сервер историка для повторной загрузки истории")
+            config["enabled"] = True
+            await copier.stop(quiet=True)
+        try:
+            await db.save_setting(config_key(source), config,
+                                  reset_source=source if reload_history else None)
+        except (Exception, asyncio.CancelledError):
+            if reload_history and was_running:
+                await copier.start(old)
+            raise
+        if reload_history:
+            copier.event("info", f"Скопированные значения удалены. Новая глубина истории: "
+                                 f"{config['history_hours']} ч")
+        if config["enabled"]:
+            await copier.start(config)
+        elif copier.running:
+            await copier.stop()
+        return copier
+
     # ------------------------------------------------------------------ API
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
@@ -136,11 +162,7 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
             old = await saved_config(source)
             config = merged(body, old)
             config["enabled"] = old["enabled"] and bool(config["server"])
-            await db.save_setting(config_key(source), config)
-            if config["enabled"]:
-                await worker(source).start(config)
-            elif worker(source).running:
-                await worker(source).stop()
+            await apply_config(source, old, config)
             return public(config)
 
     @app.post("/api/test")
@@ -155,13 +177,13 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
     @app.post("/api/copy/start")
     async def copy_start(body: dict[str, Any] = Body(default={}), source: str = "main") -> dict[str, Any]:
         async with source_lock:
-            config = merged(body, await saved_config(source))
+            old = await saved_config(source)
+            config = merged(body, old)
             if not config["server"]:
                 raise HTTPException(400, "сначала укажите сервер историка")
             config["enabled"] = True
-            await db.save_setting(config_key(source), config)
-            await worker(source).start(config)
-            return worker(source).status()
+            copier = await apply_config(source, old, config)
+            return copier.status()
 
     @app.post("/api/copy/stop")
     async def copy_stop(source: str = "main") -> dict[str, Any]:

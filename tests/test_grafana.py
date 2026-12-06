@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from test_scripts import fill
 
 from app import grafana
+from app.config import Settings
+from app.db import Database
 from app.main import create_app
 
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
@@ -59,6 +61,8 @@ def render(client, *targets, start="-1h", points=200):
 @pytest.mark.asyncio
 async def test_numeric_scripts_render_without_a_database(monkeypatch):
     class DB:
+        history_revision = 0
+
         async def list_tags(self, *args, **kwargs):
             return []
 
@@ -115,12 +119,15 @@ async def test_fixed_period_cache_does_not_merge_nearby_boundaries(monkeypatch):
 
     monkeypatch.setattr(grafana.scripts, "run", calculate)
     monkeypatch.setattr(grafana, "_cache", {})
-    db = object()
+    db = Database(Settings())
     script = {"name": "Итого", "code": "stat(1)"}
     await grafana._run_script(db, script, NOW - timedelta(hours=1), NOW, 100)
     await grafana._run_script(db, script, NOW - timedelta(hours=1), NOW, 100)
     await grafana._run_script(db, script, NOW - timedelta(hours=1, seconds=1), NOW, 100)
     assert len(calls) == 2
+    db.history_revision += 1
+    await grafana._run_script(db, script, NOW - timedelta(hours=1), NOW, 100)
+    assert len(calls) == 3
 
 
 def make_app(settings, tmp_path):

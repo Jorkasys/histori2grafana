@@ -45,6 +45,7 @@ class Database:
         self.settings = settings
         self.pool: asyncpg.Pool | None = None
         self.timescale = False
+        self.history_revision = 0
 
     # ---------------------------------------------------------------- запуск
     async def connect(self, wait_s: float = 120) -> None:
@@ -148,12 +149,18 @@ class Database:
             raw = await conn.fetchval("SELECT value FROM app_setting WHERE key = $1", key)
         return None if raw is None else json.loads(raw)
 
-    async def save_setting(self, key: str, value: dict[str, Any]) -> None:
+    async def save_setting(self, key: str, value: dict[str, Any], *,
+                           reset_source: str | None = None) -> None:
         async with self.acquire() as conn:
-            await conn.execute(
-                "INSERT INTO app_setting (key, value) VALUES ($1, $2::jsonb) "
-                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                key, json.dumps(value, ensure_ascii=False))
+            async with conn.transaction():
+                if reset_source is not None:
+                    await self._delete_source_history(conn, reset_source)
+                await conn.execute(
+                    "INSERT INTO app_setting (key, value) VALUES ($1, $2::jsonb) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                    key, json.dumps(value, ensure_ascii=False))
+            if reset_source is not None:
+                self.history_revision += 1
 
     async def source_settings(self) -> dict[str, dict[str, Any]]:
         async with self.acquire() as conn:
@@ -162,6 +169,11 @@ class Database:
         return {r["key"].partition(":")[2] or "main": json.loads(r["value"]) for r in rows}
 
     # ------------------------------------------------------------ копирование
+    async def has_copy_history(self, source: str) -> bool:
+        async with self.acquire() as conn:
+            return await conn.fetchval("SELECT EXISTS (SELECT 1 FROM tag_sync s "
+                                       "JOIN tag t USING (tag_id) WHERE t.source_id = $1)", source)
+
     async def upsert_tags(self, tags: Sequence[Tag], source: str = "main") -> dict[str, int]:
         """Завести теги в справочнике; теги, которых больше нет под масками,
         пометить неактивными (их данные остаются). Вернуть {имя: tag_id}."""
@@ -304,10 +316,17 @@ class Database:
         заново, с загрузки истории."""
         async with self.acquire() as conn:
             async with conn.transaction():
-                await conn.execute("DELETE FROM tag_value v USING tag t "
-                                   "WHERE v.tag_id = t.tag_id AND t.source_id = $1", source)
-                await conn.execute("DELETE FROM tag_sync s USING tag t "
-                                   "WHERE s.tag_id = t.tag_id AND t.source_id = $1", source)
+                await self._delete_source_history(conn, source)
+            self.history_revision += 1
+
+    @staticmethod
+    async def _delete_source_history(conn, source: str) -> None:
+        rows = await conn.fetch("SELECT tag_id FROM tag WHERE source_id = $1 "
+                                "ORDER BY tag_id FOR NO KEY UPDATE", source)
+        ids = [row["tag_id"] for row in rows]
+        # Прямой фильтр по tag_id ограничивает удаление сегментами выбранного источника.
+        await conn.execute("DELETE FROM tag_value WHERE tag_id = ANY($1::int[])", ids)
+        await conn.execute("DELETE FROM tag_sync WHERE tag_id = ANY($1::int[])", ids)
 
     # ------------------------------------------------------------------ чтение
     async def stats(self) -> dict[str, Any]:

@@ -171,7 +171,7 @@ async def _run_script(db, item: dict[str, Any], t0: datetime, t1: datetime,
     # а окно той же длины в другом месте даёт другой ключ
     window = ((t1 - t0).total_seconds(), t1.timestamp() // CACHE_SECONDS) if rolling else (
         t0.timestamp(), t1.timestamp())
-    key = (db, item["code"], points, rolling, *window)
+    key = (db, db.history_revision, item["code"], points, rolling, *window)
     now = time.monotonic()
     hit = _cache.get(key)
     if hit and now - hit[0] < CACHE_SECONDS:
