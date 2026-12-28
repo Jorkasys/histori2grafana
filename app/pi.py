@@ -35,7 +35,7 @@ def af_attributes(text: str) -> dict[str, tuple[str, str, str]]:
         if (not sep or not _ALIAS.fullmatch(name) or not delimiter or "|" in attribute
                 or not element.startswith("\\") or "\\\\" in element or not slash
                 or not leaf.strip() or not attribute.strip() or len(path) > 1024):
-            raise HistorianError('Атрибут AF задаётся строкой «Вес = \\Цех\\Линия|Вес коробки»')
+            raise HistorianError('Атрибут AF задаётся строкой «Сигнал = \\Группа\\Объект|Значение A»')
         if name.casefold() in aliases:
             raise HistorianError(f"Повторяется имя атрибута AF «{name}»")
         result[name] = (parent + "\\", leaf, attribute)

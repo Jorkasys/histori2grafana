@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import admin_client
 from test_scripts import fill
 
 from app import grafana
@@ -38,18 +38,18 @@ def test_moment_rejects_nonsense():
 
 
 def test_names_fit_a_graphite_path():
-    assert grafana.node("Пики температуры, смеситель") == "Пики_температуры_смеситель"
-    assert grafana.tag_path("Line1.Mixer Temp.PV") == "Line1.Mixer_Temp.PV"
+    assert grafana.node("Пики сигнала, пример") == "Пики_сигнала_пример"
+    assert grafana.tag_path("GroupA.GroupC Temp.PV") == "GroupA.GroupC_Temp.PV"
     nodes = grafana.script_nodes([{"script_id": 2, "name": "А Б"}, {"script_id": 7, "name": "А_Б"}])
     assert sorted(nodes) == ["А_Б", "А_Б_7"]
 
 
 def test_patterns():
     assert grafana._split("Теги.{a.b,c}.d") == ["Теги", "{a.b,c}", "d"]
-    assert grafana._match(["Теги", "*temp*"], "Теги.Line1_Temp")
-    assert grafana._match(["Теги", "{x,Line1_Temp}"], "Теги.Line1_Temp")
-    assert not grafana._match(["Теги", "x"], "Теги.Line1_Temp")
-    assert not grafana._match(["Теги"], "Теги.Line1_Temp")
+    assert grafana._match(["Теги", "*groupa*"], "Теги.GroupA_A")
+    assert grafana._match(["Теги", "{x,GroupA_A}"], "Теги.GroupA_A")
+    assert not grafana._match(["Теги", "x"], "Теги.GroupA_A")
+    assert not grafana._match(["Теги"], "Теги.GroupA_A")
 
 
 def render(client, *targets, start="-1h", points=200):
@@ -67,42 +67,42 @@ async def test_numeric_scripts_render_without_a_database(monkeypatch):
             return []
 
         async def list_scripts(self):
-            return [{"script_id": 1, "name": "Вес", "code":
-                     'w = samples("W")\nd = w - 28\n'
+            return [{"script_id": 1, "name": "Сигнал", "code":
+                     'w = samples("W")\nd = w - 50\n'
                      'show(cumsum(d), "накоплено")\n'
-                     'stat(sum(d), "баланс", "кг")\nstat(last(samples("Empty")), "нет")'}]
+                     'stat(sum(d), "баланс", "ед.")\nstat(last(samples("Empty")), "нет")'}]
 
         async def raw_values(self, names, start, end, limit):
-            return {"W": {"name": "W", "unit": "кг", "datatype": "float64",
-                           "t": [start.timestamp(), start.timestamp() + 10], "v": [28.5, 27.8],
+            return {"W": {"name": "W", "unit": "ед.", "datatype": "float64",
+                           "t": [start.timestamp(), start.timestamp() + 10], "v": [50.5, 49.8],
                            "end": end.timestamp(), "too_many": False},
                     "Empty": {"name": "Empty", "unit": "", "datatype": "float64", "t": [],
                               "v": [], "end": end.timestamp(), "too_many": False}}
 
     async def catalog(_db):
-        return {"Скрипты.Вес": {"script": (await _db.list_scripts())[0]}}
+        return {"Скрипты.Сигнал": {"script": (await _db.list_scripts())[0]}}
 
     monkeypatch.setattr(grafana, "_catalog", catalog)
     monkeypatch.setattr(grafana, "_cache", {})
     db = DB()
     end = NOW.timestamp()
-    result = await grafana.render(db, ['aliasSub(Скрипты.Вес, "(^.*$)", "\\1 A")'],
+    result = await grafana.render(db, ['aliasSub(Скрипты.Сигнал, "(^.*$)", "\\1 A")'],
                                   str(end - 3600), str(end), 2)
-    assert [r["target"] for r in result] == ["Вес: накоплено A", "Вес: баланс A", "Вес: нет A"]
+    assert [r["target"] for r in result] == ["Сигнал: накоплено A", "Сигнал: баланс A", "Сигнал: нет A"]
     assert result[1]["datapoints"] == [[pytest.approx(0.3), end]]
-    assert result[1]["unit"] == "кг"
+    assert result[1]["unit"] == "ед."
     assert result[2]["datapoints"] == [[None, end]]
     assert result[0]["datapoints"][-1][0] == pytest.approx(0.3)
     # Число и накопление не зависят от количества точек для отрисовки.
-    other = await grafana.render(db, ["Скрипты.Вес"], str(end - 3600), str(end), 2000)
+    other = await grafana.render(db, ["Скрипты.Сигнал"], str(end - 3600), str(end), 2000)
     assert other[1]["datapoints"] == result[1]["datapoints"]
 
 
 def test_stat_panel_exports_last_value_and_no_sparkline():
     panel = grafana._panel(1, {"items": ["s:1"], "type": "stat", "title": "Итого"},
-                           0, {"s:1": "Скрипты.Вес"})
+                           0, {"s:1": "Скрипты.Сигнал"})
     assert panel["type"] == "stat"
-    assert panel["targets"][0]["target"] == "Скрипты.Вес"
+    assert panel["targets"][0]["target"] == "Скрипты.Сигнал"
     assert panel["options"]["reduceOptions"]["calcs"] == ["lastNotNull"]
     assert panel["options"]["graphMode"] == "none"
     with pytest.raises(grafana.GrafanaError, match="тип панели"):
@@ -137,8 +137,8 @@ def make_app(settings, tmp_path):
 
 
 def test_tree_and_values(test_settings, tmp_path):
-    with TestClient(make_app(test_settings, tmp_path)) as client:
-        code = 't = tag("Line1_Temp")\nshow(hold(peaks(t, level=90)), "держим")\nshow(peaks(t, level=90), "пики")'
+    with admin_client(make_app(test_settings, tmp_path)) as client:
+        code = 't = tag("GroupA_A")\nshow(hold(peaks(t, level=90)), "держим")\nshow(peaks(t, level=90), "пики")'
         made = client.post("/api/scripts", json={"name": "Пики и ступени", "code": code}).json()
         assert client.get("/api/scripts").json()["items"][0]["node"] == "Пики_и_ступени"
 
@@ -147,9 +147,9 @@ def test_tree_and_values(test_settings, tmp_path):
         assert [x["text"] for x in find("*")] == ["Скрипты", "Теги"]
         assert all(x["expandable"] == 1 for x in find("*"))
         names = [x["text"] for x in find("Теги.*")]
-        assert "Line1_Temp" in names and "Line1_Run" in names
-        assert "Line1_Recipe" not in names          # строковый тег не нарисовать
-        assert [x["text"] for x in find("Теги.*TEMP*")] == ["Line1_Temp"]
+        assert "GroupA_A" in names and "GroupA_D" in names
+        assert "GroupA_E" not in names          # строковый тег не нарисовать
+        assert [x["text"] for x in find("Теги.*_A")] == ["GroupA_A"]
         leaf = find("Скрипты.*")[0]
         assert leaf["text"] == "Пики_и_ступени" and leaf["leaf"] == 1
         # Запрос редактора приходит и как POST
@@ -157,19 +157,19 @@ def test_tree_and_values(test_settings, tmp_path):
         assert [x["text"] for x in posted] == ["Скрипты", "Теги"]
 
         # Grafana оборачивает запрос и по приписке к имени узнаёт, какой он
-        wrapped = render(client, 'aliasSub(Теги.Line1_Temp, "(^.*$)", "\\1 A")',
+        wrapped = render(client, 'aliasSub(Теги.GroupA_A, "(^.*$)", "\\1 A")',
                          'aliasSub(Скрипты.Пики_и_ступени, "(^.*$)", "\\1 B")').json()
         by_name = {s["target"]: s for s in wrapped}
-        assert sorted(by_name) == ["Line1_Temp A", "Пики и ступени: держим B", "Пики и ступени: пики B"]
-        assert by_name["Line1_Temp A"]["unit"] == "°C" and by_name["Line1_Temp A"]["datapoints"]
+        assert sorted(by_name) == ["GroupA_A A", "Пики и ступени: держим B", "Пики и ступени: пики B"]
+        assert by_name["GroupA_A A"]["unit"] == "°C" and by_name["GroupA_A A"]["datapoints"]
         points = by_name["Пики и ступени: пики B"]["datapoints"]
         assert [p[0] for p in points] == [95.0, 95.0]
         held = by_name["Пики и ступени: держим B"]["datapoints"]
         assert len(held) == 3 and held[-1][0] == 95.0 and held[-1][1] > points[-1][1]
 
-        many = render(client, "Теги.{Line1_Temp,Line1_Run}").json()
-        assert sorted(s["target"] for s in many) == ["Line1_Run", "Line1_Temp"]
-        flag = next(s for s in many if s["target"] == "Line1_Run")
+        many = render(client, "Теги.{GroupA_A,GroupA_D}").json()
+        assert sorted(s["target"] for s in many) == ["GroupA_A", "GroupA_D"]
+        flag = next(s for s in many if s["target"] == "GroupA_D")
         assert {p[0] for p in flag["datapoints"]} <= {0.0, 1.0}
 
         assert render(client, "Теги.Нет_такого").json() == []
@@ -200,8 +200,8 @@ def test_script_cache_keeps_windows_apart(test_settings, tmp_path, monkeypatch):
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(grafana.scripts, "run", counted)
-    with TestClient(make_app(test_settings, tmp_path)) as client:
-        client.post("/api/scripts", json={"name": "Кэш", "code": 'show(tag("Line1_Temp"), "кэш")'})
+    with admin_client(make_app(test_settings, tmp_path)) as client:
+        client.post("/api/scripts", json={"name": "Кэш", "code": 'show(tag("GroupA_A"), "кэш")'})
         assert render(client, "Скрипты.Кэш", start="-6h").status_code == 200
         assert render(client, "Скрипты.Кэш", start="-6h").status_code == 200
         assert len(calls) == 1                      # обновление панели не считает заново
@@ -214,17 +214,17 @@ def test_script_cache_keeps_windows_apart(test_settings, tmp_path, monkeypatch):
 
 
 def test_dashboard_from_charts_page(test_settings, tmp_path):
-    with TestClient(make_app(test_settings, tmp_path)) as client:
-        made = client.post("/api/scripts", json={"name": "Скрипт", "code": 'show(tag("Line1_Temp"))'})
+    with admin_client(make_app(test_settings, tmp_path)) as client:
+        made = client.post("/api/scripts", json={"name": "Скрипт", "code": 'show(tag("GroupA_A"))'})
         script = made.json()["script_id"]
         tags = {t["name"]: t["tag_id"] for t in client.get("/api/tags").json()["items"]}
         body = {"title": "Смена  1", "span": {"range": "6h"}, "panels": [
-            {"title": "Температура", "items": [f"t:{tags['Line1_Temp']}", f"t:{tags['Line1_Run']}"],
-             "series": [{"name": "Line1_Temp", "draw": "line", "width": 2.6, "fill": True,
+            {"title": "Сигнал А", "items": [f"t:{tags['GroupA_A']}", f"t:{tags['GroupA_D']}"],
+             "series": [{"name": "GroupA_A", "draw": "line", "width": 2.6, "fill": True,
                          "color": "#c0392b"},
-                        {"name": "Line1_Run", "draw": "steps", "bool": True}]},
+                        {"name": "GroupA_D", "draw": "steps", "bool": True}]},
             {"items": [f"s:{script}", "t:999999"], "height": "high",
-             "series": [{"name": "Скрипт: Line1_Temp", "draw": "points"}]},
+             "series": [{"name": "Скрипт: GroupA_A", "draw": "points"}]},
         ]}
         saved = client.post("/api/dashboards", json=body).json()
         assert saved["title"] == "Смена 1" and saved["replaced"] is False
@@ -233,8 +233,8 @@ def test_dashboard_from_charts_page(test_settings, tmp_path):
         board = json.loads(file.read_text(encoding="utf-8"))
         assert board["time"] == {"from": "now-6h", "to": "now"}
         first, second = board["panels"]
-        assert [t["target"] for t in first["targets"]] == ["Теги.Line1_Temp", "Теги.Line1_Run"]
-        assert first["title"] == "Температура" and second["title"] == "График 2"
+        assert [t["target"] for t in first["targets"]] == ["Теги.GroupA_A", "Теги.GroupA_D"]
+        assert first["title"] == "Сигнал А" and second["title"] == "График 2"
         # Тег, которого нет в базе, не ломает дашборд
         assert [t["target"] for t in second["targets"]] == ["Скрипты.Скрипт"]
         assert second["gridPos"]["y"] == first["gridPos"]["h"]
@@ -244,7 +244,7 @@ def test_dashboard_from_charts_page(test_settings, tmp_path):
             rule = panel["fieldConfig"]["overrides"][k]
             return rule["matcher"]["options"], {p["id"]: p["value"] for p in rule["properties"]}
         name, line = props(first, 0)
-        assert name == "Line1_Temp" and line["custom.lineInterpolation"] == "linear"
+        assert name == "GroupA_A" and line["custom.lineInterpolation"] == "linear"
         assert line["custom.lineWidth"] == 2.6 and line["custom.fillOpacity"] > 0
         assert line["color"]["fixedColor"] == "#c0392b"
         _, flag = props(first, 1)

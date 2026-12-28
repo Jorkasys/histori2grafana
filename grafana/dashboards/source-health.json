@@ -1,0 +1,42 @@
+{
+  "uid": "h2g-source-health",
+  "title": "Состояние источников Historian",
+  "schemaVersion": 39,
+  "editable": true,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Отставание скопированной истории",
+      "description": "Наибольшее отставание среди активных тегов с отметкой копирования. Теги без подтверждённого окна перечислены в таблице.",
+      "type": "stat",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 5},
+      "datasource": {"type": "postgres", "uid": "historian-db"},
+      "fieldConfig": {"defaults": {"unit": "s", "noValue": "Нет данных"}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "none"},
+      "targets": [
+        {
+          "refId": "A", "format": "time_series", "editorMode": "code", "rawQuery": true,
+          "datasource": {"type": "postgres", "uid": "historian-db"},
+          "rawSql": "SELECT now() AS time, source_id AS metric, extract(epoch FROM now() - oldest_sync)::float8 AS value FROM public.h2g_source_health WHERE oldest_sync IS NOT NULL ORDER BY source_id"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Покрытие чтения архива",
+      "description": "Для проверки пропусков и качества измерений откройте паспорт тега в приложении.",
+      "type": "table",
+      "gridPos": {"x": 0, "y": 5, "w": 24, "h": 10},
+      "datasource": {"type": "postgres", "uid": "historian-db"},
+      "targets": [
+        {
+          "refId": "A", "format": "table", "editorMode": "code", "rawQuery": true,
+          "datasource": {"type": "postgres", "uid": "historian-db"},
+          "rawSql": "SELECT source_id AS \"Источник\", active_tags AS \"Активные теги\", unverified_tags AS \"Без подтверждённого начала архива\", oldest_sync AS \"Самый отставший тег\", newest_sync AS \"Последнее копирование\", rows_stored AS \"Строки\" FROM public.h2g_source_health ORDER BY source_id"
+        }
+      ]
+    }
+  ]
+}

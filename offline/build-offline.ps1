@@ -20,6 +20,11 @@
     Его содержимое копируется поверх уже работающего комплекта; данные в папке
     data и настройки в .env остаются.
 
+    С ключом -GrafanaOnly собирает архив для замены runtime\grafana
+    в существующем комплекте:
+
+        dist\historian2grafana-grafana-<версия Grafana>.zip
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File offline\build-offline.ps1
 
@@ -29,9 +34,10 @@
 param(
     [string]$PythonVersion = '3.13.16',
     [string]$PostgresVersion = '16.15-1',
-    [string]$GrafanaVersion = '11.6.0',
+    [string]$GrafanaVersion = '12.4.15',
     [string]$OutDir = '',
-    [switch]$Update
+    [switch]$Update,
+    [switch]$GrafanaOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,12 +81,20 @@ function Exists([string]$Path) {
 }
 
 function Wipe([string]$Path) {
-    # Remove-Item в Windows PowerShell 5.1 спотыкается о глубокие деревья папок
-    for ($i = 0; $i -lt 15 -and (Exists $Path); $i++) {
-        cmd /c "rmdir /s /q `"$Path`" 2>nul"
-        if (Exists $Path) { Start-Sleep -Seconds 2 }
+    if (-not (Exists $Path)) { return }
+    $buildRoot = (Resolve-Path -LiteralPath $OutDir).ProviderPath.TrimEnd('\')
+    $target = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if (-not $target.StartsWith($buildRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Папка находится за пределами каталога сборки: $target"
     }
-    if (Exists $Path) { throw "не удалось удалить $Path — закройте программы, которые его используют" }
+    $directory = Get-Item -LiteralPath $target -Force
+    while ($null -ne $directory) {
+        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Каталог сборки содержит ссылку в пути: $($directory.FullName)"
+        }
+        $directory = $directory.Parent
+    }
+    Remove-Item -LiteralPath $target -Recurse -Force
 }
 
 function Unzip([string]$Archive, [string]$Destination) {
@@ -117,17 +131,82 @@ function Run([string]$Exe, [string[]]$Arguments) {
     if ($code -ne 0) { throw "команда завершилась с ошибкой ($code): $Exe $($Arguments -join ' ')" }
 }
 
+function InstallGrafana([string]$Target, [string]$ExtractDir) {
+    Step "Grafana $GrafanaVersion"
+    if ($GrafanaVersion -eq '12.4.15') {
+        $name = 'grafana_12.4.15_42834062533_windows_amd64.tar.gz'
+        $archive = Fetch "https://dl.grafana.com/grafana/release/12.4.15/$name" $name
+        $sha256 = '99458ac135c7971d80039c9aa4975abeefc9c65718039174e95e5f28cd1ff58a'
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+            throw "Контрольная сумма Grafana не совпала. Замените $archive архивом от Grafana Labs."
+        }
+        New-Item -ItemType Directory -Path $ExtractDir | Out-Null
+        # Метки времени из эпохи Unix не представимы в DOS-полях ZIP.
+        Run 'tar.exe' @('-xmzf', $archive, '-C', $ExtractDir)
+    } else {
+        $name = "grafana-$GrafanaVersion.windows-amd64.zip"
+        $archive = Fetch "https://dl.grafana.com/oss/release/$name" $name
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $ExtractDir)
+    }
+    $top = @(Get-ChildItem -LiteralPath $ExtractDir -Directory | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.FullName 'bin\grafana.exe')
+    })
+    if ($top.Count -ne 1) { throw "Не найдена папка с Grafana в $archive" }
+    Move-Item -LiteralPath $top[0].FullName -Destination $Target
+}
+
 function CopyApp([string]$Target) {
     # Файлы приложения одинаковые в полном комплекте и в обновлении
     foreach ($dir in 'app', 'web', 'grafana', 'docker') {
-        Copy-Item "$Project\$dir" "$Target\$dir" -Recurse
+        if ($dir -eq 'web') {
+            # Только файлы интерфейса. Локальные иллюстрации и вложения остаются на ПК.
+            New-Item -ItemType Directory -Force "$Target\web\help" | Out-Null
+            Copy-Item "$Project\web\*.js", "$Project\web\*.css", "$Project\web\index.html", "$Project\web\favicon.svg" "$Target\web"
+            Copy-Item "$Project\web\js", "$Project\web\vendor" "$Target\web" -Recurse
+            Copy-Item "$Project\web\help\scripts.html", "$Project\web\help\guide.css" "$Target\web\help"
+        } else {
+            Copy-Item "$Project\$dir" "$Target\$dir" -Recurse
+        }
         Get-ChildItem "$Target\$dir" -Directory -Recurse -Filter '__pycache__' |
             ForEach-Object { Wipe $_.FullName }
     }
-    Copy-Item "$Project\offline\launcher.py" $Target
+    Copy-Item "$Project\offline\launcher.py", "$Project\offline\maintenance.py" $Target
     Copy-Item "$Project\offline\*.bat" $Target
     Copy-Item "$Project\README.md", "$Project\CHANGES.md", "$Project\LICENSE" $Target
     Copy-Item "$Project\.env.example" "$Target\.env.example"
+    New-Item -ItemType Directory -Force "$Target\docs" | Out-Null
+    New-Item -ItemType Directory -Force "$Target\docs\img" | Out-Null
+    Copy-Item "$Project\docs\img\overview.png" "$Target\docs\img\overview.png"
+    foreach ($name in 'ROADMAP.md', 'OFFLINE.md', 'SCRIPTS.md', 'TIMESCALEDB.md', 'INSTALL.md', 'SHIFTS.md', 'CALCULATIONS.md', 'BALANCES.md', 'DASHBOARDS.md', 'EVENTS.md', 'INTERFACE.md', 'DIAGRAMS.md', 'ACCESS.md') {
+        Copy-Item "$Project\docs\$name" "$Target\docs\$name"
+    }
+}
+
+if ($Update -and $GrafanaOnly) { throw 'Укажите только -Update или -GrafanaOnly.' }
+
+if ($GrafanaOnly) {
+    New-Item -ItemType Directory -Force $Cache | Out-Null
+    $outRoot = (Resolve-Path -LiteralPath $OutDir).Path
+    $stage = Join-Path $outRoot ('grafana-build-' + [guid]::NewGuid().ToString('N'))
+    $payload = Join-Path $stage 'payload'
+    $runtime = Join-Path $payload 'runtime'
+    $output = Join-Path $outRoot "historian2grafana-grafana-$GrafanaVersion.zip"
+    New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+    try {
+        InstallGrafana (Join-Path $runtime 'grafana') (Join-Path $stage 'unpack')
+        $packed = Join-Path $stage 'grafana.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($payload, $packed,
+            [IO.Compression.CompressionLevel]::Optimal, $false)
+        Move-Item -LiteralPath $packed -Destination $output -Force
+        Write-Host "Готово: $output" -ForegroundColor Green
+    } finally {
+        $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+        if ((Split-Path -Parent $resolvedStage) -eq $outRoot -and
+            (Split-Path -Leaf $resolvedStage) -match '^grafana-build-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+        }
+    }
+    return
 }
 
 if ($Update) {
@@ -148,6 +227,9 @@ if ($Update) {
     [IO.Compression.ZipFile]::CreateFromDirectory($UpdateRoot, $UpdateZip,
         [IO.Compression.CompressionLevel]::Optimal, $false)
     Wipe $UpdateRoot
+    $sha256 = (Get-FileHash -LiteralPath $UpdateZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$UpdateZip.sha256", "$sha256  $(Split-Path -Leaf $UpdateZip)`n",
+                            [Text.Encoding]::ASCII)
     $size = [math]::Round((Get-Item $UpdateZip).Length / 1KB)
     Write-Host ''
     Write-Host "Готово: $UpdateZip ($size КБ)" -ForegroundColor Green
@@ -201,12 +283,7 @@ foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
 }
 
 # --------------------------------------------------------------- Grafana
-Step "Grafana $GrafanaVersion"
-$gfZip = Fetch "https://dl.grafana.com/oss/release/grafana-$GrafanaVersion.windows-amd64.zip" `
-               "grafana-$GrafanaVersion.windows-amd64.zip"
-Unzip $gfZip $Unpack
-$top = Get-ChildItem $Unpack -Directory | Select-Object -First 1
-Move-Item $top.FullName "$Bundle\runtime\grafana"
+InstallGrafana "$Bundle\runtime\grafana" $Unpack
 Wipe $Unpack
 # Документация, storybook и карты исходников для работы не нужны
 foreach ($extra in 'docs', 'storybook', 'npm-artifacts', 'packaging', 'public\test') {

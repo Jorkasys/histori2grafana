@@ -30,21 +30,21 @@ T0 = datetime(2026, 10, 12, 7, 0, tzinfo=timezone.utc)
 
 # ------------------------------------------------------------------ запросы
 def test_masks_split_and_like_escaping():
-    assert split_masks("Line1_*, Mixer_?;\n  Line2_* \n") == ["Line1_*", "Mixer_?",
-                                                                  "Line2_*"]
-    sql = tags_sql(mssql_dialect(), ["Line1_*"], ["*_Alarm_*", "Sys*"], strings=False)
+    assert split_masks("GroupA_*, GroupC_?;\n  GroupB_* \n") == ["GroupA_*", "GroupC_?",
+                                                                  "GroupB_*"]
+    sql = tags_sql(mssql_dialect(), ["GroupA_*"], ["*_Alarm_*", "Sys*"], strings=False)
     # Подчёркивание в именах тегов — не подстановочный знак LIKE
-    assert "t.TagName LIKE N'Line1\\_%' ESCAPE '\\'" in sql
+    assert "t.TagName LIKE N'GroupA\\_%' ESCAPE '\\'" in sql
     assert "NOT (t.TagName LIKE N'%\\_Alarm\\_%' ESCAPE '\\' OR t.TagName LIKE N'Sys%'" in sql
     assert "t.TagType IN (1, 2)" in sql
     assert "FROM [Runtime].dbo.Tag t" in sql and "EngineeringUnit" in sql
 
 
 def test_values_query_literals_and_window():
-    sql = values_sql(mssql_dialect(), ["Line1_Route", "Bad'Name"],
+    sql = values_sql(mssql_dialect(), ["GroupA_C", "Bad'Name"],
                      datetime(2026, 10, 12, 7, 0, 0, 123456),
                      datetime(2026, 10, 12, 7, 0, 5, 500001))
-    assert "TagName IN (N'Line1_Route', N'Bad''Name')" in sql
+    assert "TagName IN (N'GroupA_C', N'Bad''Name')" in sql
     # Время — ISO с «T» (не зависит от DATEFORMAT); окно запроса не уже окна
     assert "DateTime > '2026-10-12T07:00:00.123'" in sql
     assert "DateTime <= '2026-10-12T07:00:05.501'" in sql
@@ -70,7 +70,7 @@ def test_openquery_doubles_inner_quotes():
 
 def test_long_tag_lists_are_split_into_several_queries():
     historian = Historian({"server": "HIS01", "linked_server": "INSQL"})
-    names = [f"Line1_Mixer_Temperature_Sensor_{i:04d}" for i in range(400)]
+    names = [f"GroupA_GroupC_Temperature_Sensor_{i:04d}" for i in range(400)]
     queries = historian.queries(names, T0, T0 + timedelta(seconds=5))
     assert len(queries) > 1
     assert all(len(q) < 8000 for q in queries)        # предел текста OPENQUERY
@@ -153,24 +153,24 @@ def emu(tmp_path):
 
 
 async def test_list_tags_and_read(emu):
-    async with emulator.historian(emu, {"include": "Line1_*"}) as h:
+    async with emulator.historian(emu, {"include": "GroupA_*"}) as h:
         tags = await h.list_tags()
         by_name = {t.name: t for t in tags}
         assert "SysTimeSec" not in by_name
-        assert by_name["Line1_Temp"].unit == "°C" and by_name["Line1_Temp"].max_value == 120
-        assert by_name["Line1_Run"].datatype == "bool"
-        assert by_name["Line1_Recipe"].datatype == "string"
+        assert by_name["GroupA_A"].unit == "°C" and by_name["GroupA_A"].max_value == 120
+        assert by_name["GroupA_D"].datatype == "bool"
+        assert by_name["GroupA_E"].datatype == "string"
         points = await h.read(tags, T0 - timedelta(minutes=10), T0)
-    temps = [p for p in points if p.name == "Line1_Temp"]
+    temps = [p for p in points if p.name == "GroupA_A"]
     assert len(temps) == 60                     # каждые 10 с, окно (start, end]
     assert all(T0 - timedelta(minutes=10) < p.ts <= T0 for p in points)
-    recipes = [p for p in points if p.name == "Line1_Recipe"]
-    assert recipes and all(p.text in ("RECIPE_A", "RECIPE_B") and p.value is None for p in recipes)
+    categories = [p for p in points if p.name == "GroupA_E"]
+    assert categories and all(p.text in ("CATEGORY_A", "CATEGORY_B") and p.value is None for p in categories)
 
 
 async def test_check_reports_steps(emu):
     base = {"server": str(emu), "user": "reader"}
-    steps = await check({**base, "include": "Line1_*"}, dialect=SQLITE,
+    steps = await check({**base, "include": "GroupA_*"}, dialect=SQLITE,
                         connect=emulator.connector(emu), clock=lambda: T0)
     assert [s.ok for s in steps] == [True, True, True]
     assert "подходит тегов: 5" in steps[1].detail

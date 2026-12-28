@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,15 +14,24 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import asyncpg
-from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, grafana, scripts
+from . import __version__, grafana, quality, scripts, system
+from .access import Access, audit
 from .config import Settings
 from .db import Database
 from .historian import DEFAULTS, HistorianError, check, normalize
 from .sync import Copier
+from .calendar_api import calendar_router
+from .calculation_api import router as calculation_router
+from .balance_api import router as balance_router
+from .dashboard_api import router as dashboard_router
+from .diagrams import router as diagram_router
+from .event_api import router as event_router
 
 log = logging.getLogger("app")
 
@@ -28,6 +39,17 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 SETTING_KEY = "historian"
 MAX_SOURCES = 12
 EXPORT_LIMIT = 2_000_000       # строк в одном файле CSV
+
+
+class WebFiles(StaticFiles):
+    """Публикуем интерфейс и текстовую справку. Локальные вложения остаются на диске."""
+
+    def lookup_path(self, path):
+        name = Path(path).as_posix()
+        if name in {"index.html", "favicon.svg", "help/scripts.html", "help/guide.css"} or re.fullmatch(
+                r"(?:(?:js|vendor)/)?[A-Za-z0-9._-]+\.(?:js|css)", name):
+            return super().lookup_path(path)
+        return "", None
 
 
 def create_app(settings: Settings | None = None, *, historian_factory=None,
@@ -60,18 +82,65 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await db.connect()
+        task = None
+        heartbeat = None
         try:
-            for source, config in (await all_configs()).items():
-                if config["enabled"] and config["server"]:
-                    await worker(source).start(config)
+            if settings.spawn_worker and not settings.pause_copy:
+                task = asyncio.create_task(supervise_worker())
+            if not settings.pause_copy:
+                heartbeat = asyncio.create_task(system.monitor(db, workers))
+                for source, config in (await all_configs()).items():
+                    if config["enabled"] and config["server"]:
+                        await worker(source).start(config)
             yield
         finally:
+            if heartbeat:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             await asyncio.gather(*(c.stop(quiet=True) for c in workers.values()))
             await db.close()
 
-    app = FastAPI(title="historian2grafana", version=__version__, lifespan=lifespan,
+    async def supervise_worker():
+        while True:
+            process = None
+            try:
+                process = subprocess.Popen([sys.executable, "-m", "app.worker"],
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                while process.poll() is None:
+                    await asyncio.sleep(2)
+                log.error("Фоновый вычислитель завершился с кодом %s", process.returncode)
+            except OSError:
+                log.exception("Фоновый вычислитель не запустился")
+            finally:
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        await asyncio.to_thread(process.wait, 5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        await asyncio.to_thread(process.wait)
+            await asyncio.sleep(5)
+
+    access = Access(db)
+    app = FastAPI(dependencies=[Depends(access.guard)], openapi_url=None, title="historian2grafana", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None)
+    @app.exception_handler(RequestValidationError)
+    async def validation(request, exc):
+        if request.url.path.startswith(("/api/auth/", "/api/v2/users")):
+            return JSONResponse({"detail":"Проверьте данные учётной записи"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
+
     app.state.db = db
+    app.include_router(access.router())
+    app.include_router(calendar_router(db))
+    app.include_router(calculation_router(db))
+    app.include_router(balance_router(db))
+    app.include_router(dashboard_router(db, Path(settings.dashboards_dir)))
+    app.include_router(event_router(db))
+    app.include_router(diagram_router(db))
     app.state.copier = worker("main")
 
     def public(config: dict[str, Any]) -> dict[str, Any]:
@@ -132,7 +201,9 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
         return public(await saved_config(source))
 
     @app.get("/api/sources")
-    async def list_sources() -> dict[str, Any]:
+    async def list_sources(request: Request) -> dict[str, Any]:
+        if request.state.user["role"] != "admin":
+            return {"items": [{"id": source} for source in await all_configs()]}
         return {"items": [{"id": source, "server": config["server"], "kind": config["kind"],
                            "state": worker(source).state} for source, config in
                           (await all_configs()).items()]}
@@ -225,6 +296,40 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
         id_list = _ids(ids) if ids else None
         total, items = await db.list_tags(q.strip(), limit, offset, inactive, id_list, source)
         return {"total": total, "items": items}
+
+    @app.get("/api/v2/system")
+    async def system_status() -> dict[str, Any]:
+        return await system.diagnostics(db, [
+            {"id": source, **worker(source).status()} for source in await all_configs()
+        ])
+
+    @app.get("/api/v2/tag-profiles/{tag_id}")
+    async def get_tag_profile(tag_id: int) -> dict[str, Any]:
+        try:
+            return await quality.tag_profile(db, tag_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.put("/api/v2/tag-profiles/{tag_id}")
+    async def put_tag_profile(tag_id: int, profile: quality.TagProfile) -> dict[str, Any]:
+        try:
+            await quality.save_profile(db, tag_id, profile)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        db.history_revision += 1
+        return await get_tag_profile(tag_id)
+
+    @app.get("/api/v2/quality/{tag_id}")
+    async def tag_quality(tag_id: int, start: str = Query(..., alias="from"),
+                          end: str | None = Query(None, alias="to")) -> dict[str, Any]:
+        left, right = _period(start, end)
+        try:
+            result = await quality.inspect_tag(db, tag_id, left, right)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {key: value for key, value in result.items() if key not in ("spans", "samples")}
 
     @app.get("/api/series")
     async def series(ids: str, start: str = Query(..., alias="from"),
@@ -333,6 +438,14 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
             raise HTTPException(404, "такого скрипта нет — возможно, его удалили")
         return {"script_id": script_id, "name": name, "code": code}
 
+    @app.get("/api/scripts/{script_id}/revisions")
+    async def revisions(script_id: int):
+        async with db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT revision, name, code, saved_at FROM script_revision "
+                "WHERE script_id=$1 ORDER BY revision DESC LIMIT 100", script_id)
+        return {"items": [dict(row) for row in rows]}
+
     @app.delete("/api/scripts/{script_id}")
     async def script_delete(script_id: int) -> dict[str, Any]:
         if not await db.delete_script(script_id):
@@ -403,7 +516,8 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
     @app.get("/api/dashboards")
     async def dashboards_list() -> dict[str, Any]:
         return {"items": [dashboard_info(d)
-                          for d in grafana.saved_dashboards(dashboards_folder())]}
+                          for d in grafana.saved_dashboards(dashboards_folder())
+                          if d["uid"] == grafana.dashboard_uid(d["title"])]}
 
     @app.post("/api/dashboards")
     async def dashboard_save(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -436,14 +550,27 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
         # После обновления приложения браузер должен взять новые страницы,
         # а не старые из своего кэша
         response = await call_next(request)
-        response.headers.setdefault("Cache-Control", "no-cache")
+        user = getattr(request.state, "user", None)
+        if user and request.method != "GET":
+            route = request.scope["route"].path
+            if (route not in ("/api/v2/diagrams/drafts/{key}", "/api/scripts/run", "/api/scripts/{script_id}/run", "/api/test")
+                    and not (route.startswith("/api/v2/users") and response.status_code < 400)):
+                try:
+                    async with db.acquire() as conn:
+                        await audit(conn, user["login"], request.method, route, response.status_code)
+                except asyncpg.PostgresError:
+                    log.exception("Ошибка записи журнала доступа")
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
         return response
 
     @app.get("/")
     async def index() -> FileResponse:
         return FileResponse(WEB / "index.html")
 
-    app.mount("/", StaticFiles(directory=WEB), name="web")
+    app.mount("/", WebFiles(directory=WEB), name="web")
     return app
 
 

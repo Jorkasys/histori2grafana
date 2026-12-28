@@ -38,13 +38,13 @@ export async function chartsPage(view) {
   const params = hashParams();
   const saved = recall(STORE, {});
   // Период общий со страницей «Скрипты»; если он задан в адресе, берём из адреса
-  const shared = loadPeriod(saved.range);
+  const periodState = loadPeriod(saved.range);
   const state = {
     panels: [],
     active: 0,              // последний график, с которым работали: на него кладёт список слева
-    range: params.get('range') || shared.range,
-    from: Number(params.get('from')) || (params.get('range') ? null : shared.from),
-    to: Number(params.get('to')) || (params.get('range') ? null : shared.to),
+    range: params.get('range') || periodState.range,
+    from: Number(params.get('from')) || (params.get('range') ? null : periodState.from),
+    to: Number(params.get('to')) || (params.get('range') ? null : periodState.to),
     auto: saved.auto !== false,
     colors: saved.colors || {},
     tab: saved.tab || 'tags',
@@ -83,7 +83,7 @@ export async function chartsPage(view) {
   const live = () => state.range !== 'custom' && auto.checked;
 
   // --- разметка ---------------------------------------------------------------
-  const search = el('input', { type: 'search', placeholder: 'Поиск по имени или описанию',
+  const search = el('input', { type: 'search', placeholder: 'Имя или описание',
     'aria-label': 'Поиск', 'aria-controls': 'pick-results' });
   const tabTags = el('button', { class: 'seg small', type: 'button',
     onclick: () => setTab('tags') }, 'Теги');
@@ -106,29 +106,27 @@ export async function chartsPage(view) {
   guardGrafana(grafana);
 
   view.append(
-    el('h1', {}, 'Графики'),
-    el('p', { class: 'lead' }, 'Протяните мышью по графику, чтобы увеличить участок: влево ' +
-      'или вправо — время, вверх или вниз — значения. Двойной щелчок возвращает.'),
+    el('div', { class: 'page-head' }, el('h1', {}, 'Графики'),
+      el('button', { class: 'small', type: 'button', onclick: exportCsv,
+        title: 'Выгрузить значения тегов за период' }, 'Скачать CSV'),
+      shared.user.role!=='analyst' && el('button', { class: 'small', type: 'button', onclick: saveDashboard }, 'Сохранить как дашборд'),
+      grafana),
     el('div', { class: 'charts-layout' },
       el('aside', { class: 'picker' },
         el('div', { class: 'segs' }, tabTags, tabScripts),
         search, pickHint, results),
       el('section', {},
-        el('div', { class: 'toolbar' }, picker.segs, autoLabel, picker.box),
+        el('div', { class: 'toolbar' }, picker.segs, autoLabel, picker.calendar, picker.box),
         el('div', { class: 'toolbar' },
           el('span', { class: 'tool-group', role: 'group', 'aria-label': 'Раскладка' },
-            el('span', { class: 'muted' }, 'Раскладка:'),
+            el('span', { class: 'muted' }, 'Группировка'),
             el('button', { class: 'small', type: 'button', onclick: () => merge() },
-              'все на один график'),
+              'Вместе'),
             el('button', { class: 'small', type: 'button', onclick: () => split() },
-              'каждый тег отдельно')),
+              'По тегам')),
           el('span', { class: 'spacer' }),
-          el('button', { class: 'small', type: 'button', onclick: () => exportCsv(),
-            title: 'Все значения тегов с графиков за период, файл для Excel' }, 'Скачать CSV'),
-          el('button', { class: 'small', type: 'button', onclick: () => saveDashboard(),
-            title: 'Эти графики с тегами и скриптами станут дашбордом в Grafana' },
-          'Сохранить как дашборд'),
-          grafana),
+          el('details', { class: 'chart-help' }, el('summary', {}, 'Как менять масштаб'),
+            el('p', {}, 'Выделите участок по горизонтали для изменения периода или по вертикали для изменения шкалы. Двойной щелчок вернёт исходный масштаб.'))),
         panelsBox, addPanel)),
   );
 
@@ -158,7 +156,9 @@ export async function chartsPage(view) {
       query.set('from', String(Math.round(state.from)));
       query.set('to', String(Math.round(state.to)));
     }
-    history.replaceState(null, '', `#/charts?${query}`);
+    if (location.hash.split('?')[0] === '#/charts') {
+      history.replaceState(null, '', `#/charts?${query}`);
+    }
     grafanaLink();
   }
 
@@ -185,7 +185,7 @@ export async function chartsPage(view) {
     tabScripts.classList.toggle('on', tab === 'scripts');
     tabTags.setAttribute('aria-pressed', String(tab === 'tags'));
     tabScripts.setAttribute('aria-pressed', String(tab === 'scripts'));
-    search.placeholder = tab === 'tags' ? 'Поиск по имени или описанию' : 'Поиск скрипта';
+    search.placeholder = tab === 'tags' ? 'Имя или описание' : 'Поиск скрипта';
     find();
   }
 
@@ -200,9 +200,8 @@ export async function chartsPage(view) {
         'работали последним. На другой график — кнопка «Добавить тег» в его заголовке.';
     } else {
       pickHint.textContent = state.tab === 'tags'
-        ? 'Щелчок кладёт тег на график, повторный щелчок убирает. Стрелки вверх и вниз ' +
-          'ходят по списку.'
-        : 'Сохранённые скрипты со страницы «Скрипты». Щелчок кладёт результат скрипта на график.';
+        ? 'Выберите тег. Повторное нажатие уберёт его с графика.'
+        : 'Выберите сохранённый скрипт для вывода результата.';
     }
   }
 

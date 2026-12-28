@@ -2,7 +2,7 @@
 
 Скрипт состоит из нескольких строк на языке, похожем на Python:
 
-    t = tag("Line1_Temp")
+    t = tag("GroupA_A")
     show(t)
     show(peaks(t, level=80), "пики выше 80")
 
@@ -29,8 +29,12 @@ import operator
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import quality, engineering
+from .calendar_api import script_shifts
 
 MAX_CODE = 20_000          # символов в скрипте
 MAX_NODES = 3_000          # элементов разбора
@@ -74,11 +78,13 @@ class Series:
     которого ряд получен: по ним график кладёт ряд на шкалу исходного тега.
     """
 
-    __slots__ = ("t", "v", "end", "unit", "source", "events", "logical", "seed")
+    __slots__ = ("t", "v", "end", "unit", "source", "events", "logical", "seed", "previous",
+                 "verified_after", "boundary_missing")
 
     def __init__(self, t: list[float], v: list[float | None], end: float | None = None, *,
                  unit: str | None = None, source: str | None = None, events: bool = False,
-                 logical: bool = False, seed: bool = False) -> None:
+                 logical: bool = False, seed: bool = False, previous: float | None = None,
+                 verified_after: float = -math.inf, boundary_missing: bool = False) -> None:
         self.t = t
         self.v = v
         self.end = end if end is not None else (t[-1] if t else 0.0)
@@ -88,11 +94,15 @@ class Series:
         self.logical = logical
         # Перенесённое из прошлого значение нужно для линии, но не является новой записью.
         self.seed = seed
+        self.previous = previous
+        self.verified_after = verified_after
+        self.boundary_missing = boundary_missing
 
     def derive(self, t: list[float], v: list[float | None], end: float | None = None,
                **changes: Any) -> "Series":
         meta = {"unit": self.unit, "source": self.source, "events": self.events,
-                "logical": self.logical, **changes}
+                "logical": self.logical, "verified_after": self.verified_after,
+                "boundary_missing": self.boundary_missing, **changes}
         return Series(t, v, self.end if end is None else end, **meta)
 
     def valid(self) -> list[float]:
@@ -157,18 +167,33 @@ def _sample(s: Series, times: list[float]) -> list[float | None]:
 
 
 def _combine(a: Series, b: Series, fn, **meta: Any) -> Series:
+    end = min(a.end, b.end)
+    verified_after = max(a.verified_after, b.verified_after)
     if a.events or b.events:
         if a.events and b.events:
-            index = dict(zip(b.t, b.v))
-            pairs = [(t, v, index[t]) for t, v in zip(a.t, a.v) if t in index]
-            return Series([p[0] for p in pairs], [fn(p[1], p[2]) for p in pairs], a.end,
-                          events=True, **meta)
+            if a.t is b.t:
+                # Ряд и его поэлементные преобразования имеют соответствие по позиции.
+                return Series(a.t, [fn(x, y) for x, y in zip(a.v, b.v)], end,
+                              events=True, verified_after=verified_after, **meta)
+            left = dict(zip(a.t, a.v))
+            right = dict(zip(b.t, b.v))
+            common = left.keys() & right.keys()
+            for series in (a, b):
+                if any(x == y and x in common for x, y in zip(series.t, series.t[1:])):
+                    raise ScriptError("В двух рядах есть общая метка с несколькими событиями. "
+                                      "Сначала сведите записи к одному значению на метку.")
+            times = sorted(common)
+            return Series(times, [fn(left[t], right[t]) for t in times], end,
+                          events=True, verified_after=verified_after, **meta)
         ev, line = (a, b) if a.events else (b, a)
         sampled = _sample(line, ev.t)
         pairs = zip(ev.v, sampled) if a.events else zip(sampled, ev.v)
-        return Series(list(ev.t), [fn(x, y) for x, y in pairs], ev.end, events=True, **meta)
+        return Series(ev.t, [fn(x, y) for x, y in pairs], end, events=True,
+                      verified_after=verified_after, **meta)
     t, va, vb, end = _align(a, b)
-    return Series(t, [fn(x, y) for x, y in zip(va, vb)], end, **meta)
+    return Series(t, [fn(x, y) for x, y in zip(va, vb)], end,
+                  previous=fn(a.previous, b.previous),
+                  boundary_missing=a.boundary_missing or b.boundary_missing, **meta)
 
 
 def _safe(fn):
@@ -246,9 +271,9 @@ def _number(value: Any) -> bool:
 HELP: list[tuple[str, str, str]] = [
     ("tag", 'tag("имя")', "Берёт значения тега за выбранный период."),
     ("samples", 'samples("имя")', "Отдельные записи тега внутри периода, без значения из прошлого. "
-     "Для подсчёта взвешиваний, если каждая запись соответствует одной коробке."),
+     "Для подсчёта событий, если каждое представлено одной записью."),
     ("show", 'show(x, "подпись")', "Ряд показывает на графике, число — карточкой и в Grafana, текст — в выводе."),
-    ("stat", 'stat(число, "подпись", "кг")', "Числовой показатель с подписью и единицей. "
+    ("stat", 'stat(число, "подпись", "ед.")', "Числовой показатель с подписью и единицей. "
      "None показывает как отсутствие данных."),
     ("print", "print(…)", "Выводит числа и текст в блок «Вывод»."),
     ("above", "above(ряд, порог)", "Оставляет только значения выше порога, в остальном ряд "
@@ -257,7 +282,7 @@ HELP: list[tuple[str, str, str]] = [
     ("between", "between(ряд, от, до)", "Оставляет только значения в диапазоне."),
     ("where", "where(ряд, условие)",
      "Оставляет значения там, где условие выполняется. Например, where(t, p > 5) даст "
-     "температуру, пока давление выше 5."),
+     "сигнал A, пока сигнал B выше 5."),
     ("peaks", 'peaks(ряд, level=…, prominence=…, distance="10m")',
      "Находит пики, то есть локальные максимумы. level отсекает пики ниже уровня, prominence "
      "требует, чтобы пик возвышался над соседними впадинами хотя бы на столько, distance "
@@ -280,6 +305,16 @@ HELP: list[tuple[str, str, str]] = [
      'Способы: sum, count, mean, min, max, first, last, time_mean. Пояс по умолчанию UTC.'),
     ("integral", 'integral(ряд, "1h")',
      'Сумма произведений значения на время с данными. Для расхода в т/ч даст тонны.'),
+    ("profiled", 'profiled("имя тега")', "Берёт ряд с преобразованием и проверками из паспорта."),
+    ("coverage", "coverage(ряд)", "Покрытие достоверными данными в процентах. Для профилированных событий — покрытие чтения архива."),
+    ("common_coverage", "common_coverage(a, b)", "Общее покрытие профилированных рядов в процентах."),
+    ("gap_count", "gap_count(ряд)", "Количество непрерывных участков с недостоверными или недоступными данными."),
+    ("gap_duration", 'gap_duration(ряд, "min")', "Длительность участков без достоверных данных."),
+    ("data_age", 'data_age(ряд, "s")', "Возраст последней архивной записи по отношению к концу периода."),
+    ("quality", "quality(ряд)", "Код качества профилированного ряда. 0 — хорошо, 1 — плохое, 2 — пропуск, 3 — старое, 4 — вне диапазона, 5 — не загружено, 6 — оценка, 7 — неизвестно."),
+    ("valid", "valid(ряд)", "Участки, на которых исходные данные профилированного ряда пригодны."),
+    ("out_of_range", "out_of_range(ряд)", "Участки за пределами диапазона, заданного в паспорте."),
+    ("stuck", 'stuck(ряд, "5m")', "Моменты, когда достоверное значение держится дольше указанного времени."),
     ("hold", "hold(ряд)", "Держит каждое значение до следующего: из отдельных событий получается "
      "ступенчатый ряд. Разрывы тоже заполняются последним значением."),
     ("cum_sum", "cum_sum(ряд)", "Накопительная сумма записей с начала выбранного периода. "
@@ -287,7 +322,7 @@ HELP: list[tuple[str, str, str]] = [
     ("cumsum", "cumsum(ряд)", "То же, что cum_sum(ряд)."),
     ("diff", "diff(ряд)", "Разность с предыдущей записью. Первая точка и точки после пропусков — None."),
     ("clip", "clip(x, low=None, high=None)", "Ограничивает число или значения ряда снизу и/или сверху. "
-     "clip(d, low=0) оставляет перевес, clip(-d, low=0) — недовес положительным числом."),
+     "clip(d, low=0) оставляет превышения, clip(-d, low=0) — модули отрицательных отклонений."),
     ("fill", "fill(ряд, 0)", "Заменяет пропущенные значения указанным числом; новые точки не создаёт."),
     ("const", "const(80, ряд)", "Рисует горизонтальную линию, например порог, на шкале "
      "указанного ряда."),
@@ -311,6 +346,9 @@ HELP: list[tuple[str, str, str]] = [
     ("abs", "abs(x)", "Модуль числа или ряда."),
     ("round", "round(x, 2)", "Округляет число или ряд."),
 ]
+RESERVED = {name for name, _sig, _text in HELP}
+HELP.extend(engineering.HELP)
+HELP.append(("calc", "calc(12)", "Значение расчётного показателя с указанным ID за то же окно. Используется в фоновых расчётах."))
 FUNCTIONS = {name for name, _sig, _text in HELP}
 SIGNATURES = {name: sig for name, sig, _text in HELP}
 
@@ -397,13 +435,18 @@ class Program:
         if len(self.tree.body) > MAX_STATEMENTS:
             raise ScriptError(f"больше {MAX_STATEMENTS} строк-команд")
         self.tags: list[str] = []
+        self.profile_tags: list[str] = []
+        self.shift_tags: list[str] = []
+        self.calendars: set[str | None] = set()
+        self.calculations: set[int] = set()
+        self.boundary = False
         nodes = 0
         for node in ast.walk(self.tree):
             nodes += 1
             if nodes > MAX_NODES:
                 raise ScriptError("скрипт слишком сложный")
             self._check(node)
-        if len(self.tags) > MAX_TAGS:
+        if len(set(self.tags + self.profile_tags + self.shift_tags)) > MAX_TAGS:
             raise ScriptError(f"больше {MAX_TAGS} разных тегов в одном скрипте")
 
     def _check(self, node: ast.AST) -> None:
@@ -420,7 +463,7 @@ class Program:
             for target in node.targets:
                 if not isinstance(target, ast.Name):
                     raise ScriptError("присваивать можно только имени: x = …", line)
-                if target.id in FUNCTIONS:
+                if target.id in RESERVED:
                     raise ScriptError(f"имя «{target.id}» занято функцией — выберите другое",
                                       line)
         if isinstance(node, ast.Call):
@@ -436,16 +479,34 @@ class Program:
             if any(isinstance(a, ast.Starred) for a in node.args) or \
                     any(k.arg is None for k in node.keywords):
                 raise ScriptError("распаковка * и ** не поддерживается", line)
-            if node.func.id in ("tag", "samples"):
+            if node.func.id == "calc":
+                if (len(node.args) != 1 or node.keywords or not isinstance(node.args[0], ast.Constant)
+                        or type(node.args[0].value) is not int or not 1 <= node.args[0].value <= 2147483647):
+                    raise ScriptError("Укажите числовой ID, например calc(12)", line)
+                self.calculations.add(node.args[0].value)
+            if node.func.id in ("counter_delta", "reset_count", "rising_count", "falling_count",
+                                "time_since", "cycle_time"):
+                self.boundary = True
+            if node.func.id == "aggregate_shift":
+                key = node.args[2] if len(node.args) > 2 else next(
+                    (kw.value for kw in node.keywords if kw.arg == "calendar"), None)
+                if key is not None and not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                    raise ScriptError("Название календаря пишется в кавычках", line)
+                self.calendars.add(key.value if key else None)
+                if len(self.calendars) > 4:
+                    raise ScriptError("Не больше четырёх календарей на скрипт", line)
+            if node.func.id in ("tag", "samples", "profiled", "shift_samples"):
                 if len(node.args) != 1 or node.keywords or not (
                         isinstance(node.args[0], ast.Constant)
                         and isinstance(node.args[0].value, str)):
-                    raise ScriptError('имя тега пишется в кавычках: tag("Line1_Temp")', line)
+                    raise ScriptError('имя тега пишется в кавычках: tag("GroupA_A")', line)
                 tag = node.args[0].value.strip()
-                if tag not in self.tags:
-                    self.tags.append(tag)
+                tags = {"profiled": self.profile_tags, "shift_samples": self.shift_tags}.get(
+                    node.func.id, self.tags)
+                if tag not in tags:
+                    tags.append(tag)
 
-    def execute(self, data: dict[str, Any], period: tuple[float, float],
+    def execute(self, data: dict, period: tuple[float, float],
                 tz: timezone = timezone.utc, deadline: float | None = None) -> dict[str, Any]:
         """data — {имя тега: Series или текст ошибки}; period — (начало, конец)."""
         run = _Run(self, data, period, tz, deadline or time.monotonic() + MAX_SECONDS)
@@ -457,8 +518,8 @@ class Program:
 # ---------------------------------------------------------------------------
 #  Выполнение
 # ---------------------------------------------------------------------------
-class _Run:
-    def __init__(self, program: Program, data: dict[str, Any], period: tuple[float, float],
+class _Run(engineering.Engineering):
+    def __init__(self, program: Program, data: dict, period: tuple[float, float],
                  tz: timezone, deadline: float) -> None:
         self.program = program
         self.data = data
@@ -472,6 +533,7 @@ class _Run:
         self.call_node: ast.Call | None = None
         # Ряды, взятые tag() без изменений: на графике подписываются именем тега
         self.raw: dict[int, tuple[Series, str]] = {}
+        self.profiles: dict[Series, dict] = {}
 
     # --- служебное ------------------------------------------------------------
     def check_time(self) -> None:
@@ -590,35 +652,41 @@ class _Run:
             return safe(float(a), float(b))
         additive = isinstance(op, (ast.Add, ast.Sub))
         if isinstance(a, Series) and isinstance(b, Series):
+            if additive and a.unit and b.unit and a.unit != b.unit:
+                self.say(f"Проверьте разные единицы измерения • {a.unit} и {b.unit}")
             same_unit = a.unit if a.unit == b.unit else None
             meta = {"unit": same_unit if additive else None,
                     "source": a.source if additive and a.source == b.source else None}
             return _combine(a, b, safe, **meta)
         s, k = (a, b) if isinstance(a, Series) else (b, a)
         if k is None:
-            return s.derive(list(s.t), [None] * len(s.v), logical=False)
+            return s.derive(s.t, [None] * len(s.v), logical=False)
         k = float(k)
         neutral = additive or (isinstance(op, (ast.Mult, ast.Div)) and k == 1)
         meta = {"logical": False} if neutral else {"unit": None, "source": None,
                                                     "logical": False}
         if s is a:
             values = [safe(v, k) for v in s.v]
+            previous = safe(s.previous, k)
         else:
             values = [safe(k, v) for v in s.v]
-        return s.derive(list(s.t), values, **meta)
+            previous = safe(k, s.previous)
+        return s.derive(s.t, values, previous=previous, **meta)
 
     def unary(self, op: ast.unaryop, a: Any) -> Any:
         if isinstance(a, str):
             raise ScriptError("с текстом арифметика не работает")
         if isinstance(op, ast.Not):
             if isinstance(a, Series):
-                return a.derive(list(a.t), [None if v is None else float(v == 0) for v in a.v],
-                                unit=None, source=None, logical=True)
+                return a.derive(a.t, [None if v is None else float(v == 0) for v in a.v],
+                                unit=None, source=None, logical=True,
+                                previous=None if a.previous is None else float(a.previous == 0))
             return float(not a)
         sign = -1.0 if isinstance(op, ast.USub) else 1.0
         if isinstance(a, Series):
-            return a.derive(list(a.t), [None if v is None else sign * v for v in a.v],
-                            source=a.source if sign > 0 else None)
+            return a.derive(a.t, [None if v is None else sign * v for v in a.v],
+                            source=a.source if sign > 0 else None,
+                            previous=None if a.previous is None else sign * a.previous)
         return None if a is None else sign * a
 
     def compare(self, node: ast.Compare) -> Any:
@@ -640,11 +708,11 @@ class _Run:
         if isinstance(a, Series) and isinstance(b, Series):
             return _combine(a, b, cmp, logical=True)
         if isinstance(a, Series):
-            return a.derive(list(a.t), [cmp(v, b) for v in a.v], unit=None, source=None,
-                            logical=True)
+            return a.derive(a.t, [cmp(v, b) for v in a.v], unit=None, source=None,
+                            logical=True, previous=cmp(a.previous, b))
         if isinstance(b, Series):
-            return b.derive(list(b.t), [cmp(a, v) for v in b.v], unit=None, source=None,
-                            logical=True)
+            return b.derive(b.t, [cmp(a, v) for v in b.v], unit=None, source=None,
+                            logical=True, previous=cmp(a, b.previous))
         return None if a is None or b is None else bool(fn(a, b))
 
     def _both(self, a: Any, b: Any) -> Any:
@@ -667,8 +735,8 @@ class _Run:
         if isinstance(a, Series) or isinstance(b, Series):
             s, k = (a, b) if isinstance(a, Series) else (b, a)
             k = None if k is None else float(bool(k))
-            return s.derive(list(s.t), [series_fn(v, k) for v in s.v], unit=None, source=None,
-                            logical=True)
+            return s.derive(s.t, [series_fn(v, k) for v in s.v], unit=None, source=None,
+                            logical=True, previous=series_fn(s.previous, k))
         return number_fn(a, b)
 
     def boolop(self, node: ast.BoolOp) -> Any:
@@ -697,6 +765,8 @@ class _Run:
         saved, self.call_node = self.call_node, node
         try:
             return method(*args, **kwargs)
+        except (ValueError, OverflowError) as exc:
+            raise ScriptError(f"{name} • {exc}", node.lineno) from None
         except ScriptError as exc:
             if hint and hint not in exc.message:
                 exc.message += hint
@@ -723,10 +793,28 @@ class _Run:
         return None if x is None else _Run.number(x, fn, what)
 
     # --- данные и вывод ---------------------------------------------------------
+    @staticmethod
+    def width(value):
+        size = seconds(value, "Интервал")
+        if not math.isfinite(size) or size <= 0:
+            raise ScriptError("Интервал должен быть положительным")
+        return size
+
+    def f_shift_samples(self, name):
+        result = self.data.get(("shift_samples", name.strip()))
+        if not isinstance(result, Series):
+            raise ScriptError(result or "Тег не найден")
+        return result
+
+    def f_calc(self, key):
+        if ("calculation", key) not in self.data:
+            raise ScriptError("Для calc() запустите показатель на странице «Расчёты»")
+        return self.data["calculation", key]
+
     def f_tag(self, name: str) -> Series:
         found = self.data.get(name.strip())
         if isinstance(found, Series):
-            series = found.derive(list(found.t), list(found.v))
+            series = found.derive(list(found.t), list(found.v), previous=found.previous)
             self.raw[id(series)] = (series, found.source or name.strip())
             return series
         raise ScriptError(found or f"тега «{name}» нет в базе приложения")
@@ -735,6 +823,94 @@ class _Run:
         s = self.f_tag(name)
         skip = 1 if self.data[name.strip()].seed else 0
         return s.derive(s.t[skip:], s.v[skip:], events=True)
+
+    def f_profiled(self, name: str) -> Series:
+        item = self.data.get(("profile", name.strip()))
+        if not isinstance(item, dict):
+            raise ScriptError(item or f"паспорт тега «{name}» недоступен")
+        if item["datatype"] == "string":
+            raise ScriptError("профилированный ряд для скрипта должен быть числовым")
+        event = item["coverage_type"] == "archive"
+        points = item["samples"] if event else [(a, s, v) for a, _, s, v in item["spans"]]
+        previous = item["previous"]
+        boundary_missing = (not event and previous is None and bool(item["samples"])
+                            and item["samples"][0][0] == self.period[0])
+        result = Series([t for t, _, _ in points], [v if s == "GOOD" else None for _, s, v in points],
+                        self.period[1], unit=item["unit"], source=item["name"], events=event,
+                        previous=previous, boundary_missing=boundary_missing)
+        self.profiles[result] = item
+        if event:
+            result.verified_after = item["synced_from"] if item["synced_from"] is not None else math.inf
+            result.end = min(result.end, item["synced_until"] if item["synced_until"] is not None
+                             else self.period[0])
+        return result
+
+    def _profile(self, x, fn):
+        found = self.profiles.get(self.series(x, fn))
+        if found is None:
+            raise ScriptError(f"{fn}: передайте ряд из profiled()")
+        return found
+
+    def f_coverage(self, x):
+        return 100 * self._profile(x, "coverage")["coverage"]
+
+    def f_common_coverage(self, x, *others):
+        rows = [self._profile(s, "common_coverage")["intervals"] for s in (x, *others)]
+        return 100 * quality.common_seconds(rows) / (self.period[1] - self.period[0])
+
+    def f_gap_count(self, x):
+        count = 0
+        last_good = True
+        for _, _, status in self._profile(x, "gap_count")["intervals"]:
+            count += int(last_good and status != "GOOD")
+            last_good = status == "GOOD"
+        return count
+
+    def f_gap_duration(self, x, unit="min"):
+        width = seconds("1" + str(unit), "gap_duration: единица времени")
+        return math.fsum(d for s, d in self._profile(x, "gap_duration")["durations"].items()
+                         if s != "GOOD") / width
+
+    def f_data_age(self, x, unit="s"):
+        width = seconds("1" + str(unit), "data_age: единица времени")
+        last = self._profile(x, "data_age")["last_observation"]
+        return (self.period[1] - last) / width if last is not None else None
+
+    def _quality_series(self, x, fn, states=None):
+        item = self._profile(x, fn)
+        if x.events:
+            points = [(a, state) for a, state, _ in item["samples"]]
+        else:
+            points = [(a, state) for a, _, state in item["intervals"]]
+        return Series([a for a, _ in points], [
+            int(state in states) if states else quality.STATES.index(state) for _, state in points
+        ], self.period[1], events=x.events, logical=states is not None)
+
+    def f_quality(self, x):
+        return self._quality_series(x, "quality")
+
+    def f_valid(self, x):
+        return self._quality_series(x, "valid", {"GOOD"})
+
+    def f_out_of_range(self, x):
+        return self._quality_series(x, "out_of_range", {"OUT_OF_RANGE"})
+
+    def f_stuck(self, x, window):
+        s = self.series(x, "stuck")
+        if s.events:
+            raise ScriptError("stuck: передайте непрерывный ряд")
+        width = seconds(window, "stuck: окно")
+        if not math.isfinite(width) or width <= 0:
+            raise ScriptError("stuck: окно должно быть больше нуля")
+        points = []
+        for value, segments in groupby(s.segments(), key=lambda segment: segment[2]):
+            left, right, _ = next(segments)
+            for _, right, _ in segments:
+                self.check_time()
+            points.append((left, None if value is None else 0))
+            if value is not None and left + width < right:
+                points.append((left + width, 1))
+        return Series([t for t, _ in points], [v for _, v in points], s.end, logical=True)
 
     def metric(self, value: Any, name: str, unit: str | None = None) -> None:
         if value is not None:
@@ -1362,12 +1538,42 @@ def _output(name: str, s: Series, points: int) -> dict[str, Any]:
 
 
 async def run(db, code: str, start: datetime, end: datetime, *, points: int = 1000,
-              tz_minutes: int = 0) -> dict[str, Any]:
+              tz_minutes: int = 0, inputs=None, checks=None) -> dict[str, Any]:
     """Выполнить скрипт на данных базы за период [start, end]."""
     began = time.monotonic()
     program = Program(code)
-    raw = await db.raw_values(program.tags, start, end, MAX_VALUES)
-    data: dict[str, Any] = {}
+    data: dict = {("calculation", key): value for key, value in (inputs or {}).items()}
+    profiles = {}
+    for calendar in program.calendars:
+        try:
+            data[("shifts", calendar)] = await script_shifts(db, calendar, start, end)
+        except ValueError as exc:
+            raise ScriptError(str(exc)) from exc
+    if program.shift_tags or program.profile_tags or program.calendars or program.boundary or checks:
+        # Все теги читаются в одном снимке, даже если в это время меняется история.
+        async with db.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            records = await db.raw_values(program.shift_tags, start, end, MAX_VALUES,
+                                          half_open=True, connection=conn)
+            for name, row in records.items():
+                if row["too_many"] or row["datatype"] == "string":
+                    raise ScriptError("shift_samples требует числовой тег и не более 500 000 записей")
+                lo = row["synced_from"]
+                data[("shift_samples", name)] = Series(
+                    row["t"], row["v"], row["end"], unit=row["unit"], source=row["name"],
+                    events=True, verified_after=lo if lo is not None else math.inf)
+            raw = await db.raw_values(program.tags, start, end, MAX_VALUES, connection=conn,
+                                      previous=program.boundary)
+            for name in dict.fromkeys([*program.profile_tags, *(checks or ())]):
+                try:
+                    profiles[name] = await quality.inspect_tag(
+                        db, name, start, end, connection=conn)
+                except (ValueError, LookupError) as exc:
+                    if checks and name in checks:
+                        raise ScriptError(str(exc)) from exc
+                    profiles[name] = str(exc)
+            data.update({("profile", name): profiles[name] for name in program.profile_tags})
+    else:
+        raw = await db.raw_values(program.tags, start, end, MAX_VALUES) if program.tags else {}
     for name in program.tags:
         item = raw.get(name)
         if item is None:
@@ -1380,11 +1586,26 @@ async def run(db, code: str, start: datetime, end: datetime, *, points: int = 10
                           "сократите период".replace(",", " "))
         else:
             data[name] = Series(item["t"], item["v"], item["end"], unit=item["unit"] or None,
-                                source=item["name"], seed=item.get("seed", False))
+                                source=item["name"], seed=item.get("seed", False),
+                                previous=item.get("previous"))
     tz = timezone(timedelta(minutes=-tz_minutes))
     period = (start.timestamp(), end.timestamp())
     deadline = time.monotonic() + MAX_SECONDS
+    metadata = {}
+    if checks is not None:
+        rows = [profiles[name] for name in checks]
+        metadata["coverage"] = (min(1.0, quality.common_seconds([r["intervals"] for r in rows]) /
+                                  (period[1]-period[0])) if rows else 1.0)
+        metadata["bad_events"] = sum(
+            r["bad_samples"] or r["synced_from"] is None or r["synced_from"] >= period[0]
+            for r in rows if r["coverage_type"] == "archive")
+        metadata["available_until"] = min((r["synced_until"] for r in rows
+                                         if r["synced_until"] is not None), default=None)
+        metadata["waiting"] = any(r["synced_until"] is None or r["synced_until"] < period[1] for r in rows)
+        if metadata["waiting"]:
+            return metadata
     result = await asyncio.to_thread(program.execute, data, period, tz, deadline)
-    return {"outputs": [_output(name, s, points) for name, s in result["outputs"]],
-            "metrics": result["metrics"], "text": result["text"], "tags": program.tags,
+    return {**metadata, "outputs": [_output(name, s, points) for name, s in result["outputs"]],
+            "metrics": result["metrics"], "text": result["text"],
+            "tags": list(dict.fromkeys(program.tags + program.profile_tags + program.shift_tags)),
             "elapsed_ms": round((time.monotonic() - began) * 1000)}

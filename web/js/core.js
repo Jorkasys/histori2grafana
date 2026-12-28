@@ -26,7 +26,8 @@ export function clear(node) {
 
 // --- API -------------------------------------------------------------------
 export async function api(path, options = {}) {
-  const opts = { headers: {}, ...options };
+  const opts = { headers: { 'X-H2G-Request':'1' }, ...options };
+  if (shared.user && opts.method) opts.headers['X-H2G-CSRF'] = shared.user.csrf;
   if (opts.body !== undefined && typeof opts.body !== 'string') {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(opts.body);
@@ -42,6 +43,7 @@ export async function api(path, options = {}) {
   if (text) {
     try { data = JSON.parse(text); } catch { data = text; }
   }
+  if (response.status === 401 && shared.user) window.dispatchEvent(new Event('session-ended'));
   if (!response.ok) {
     const detail = (data && data.detail) || response.statusText || 'ошибка запроса';
     throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
@@ -55,13 +57,18 @@ export const put = (path, body) => api(path, { method: 'PUT', body });
 export const del = (path) => api(path, { method: 'DELETE' });
 
 // --- настройки страниц в браузере -------------------------------------------
+function preference(key) {
+  const personal = shared.user && !['collapseNav','theme'].includes(key);
+  return 'historian2grafana.'+(personal?shared.user.user_id+'.':'')+key;
+}
+
 export function remember(key, value) {
-  try { localStorage.setItem(`historian2grafana.${key}`, JSON.stringify(value)); } catch { /* недоступно */ }
+  try { (key==='scripts'?sessionStorage:localStorage).setItem(preference(key), JSON.stringify(value)); } catch { /* недоступно */ }
 }
 
 export function recall(key, fallback = null) {
   try {
-    const raw = localStorage.getItem(`historian2grafana.${key}`);
+    const raw = (key==='scripts'?sessionStorage:localStorage).getItem(preference(key));
     return raw === null ? fallback : JSON.parse(raw);
   } catch { return fallback; }
 }
@@ -135,13 +142,13 @@ export function fail(error) {
 
 // Окно подтверждения. Фокус не уходит за окно, после закрытия возвращается
 // на кнопку, которая окно открыла. message — строка или список строк и узлов
-export function confirmDialog(title, message, action = 'Подтвердить') {
+export function confirmDialog(title, message, action = 'Подтвердить', kind = 'danger') {
   return new Promise((resolve) => {
     const root = document.getElementById('modal-root');
     const opener = document.activeElement;
     const id = `dialog-${Date.now()}`;
     const cancel = el('button', { type: 'button', onclick: () => close(false) }, 'Отмена');
-    const ok = el('button', { class: 'danger', type: 'button', onclick: () => close(true) }, action);
+    const ok = el('button', { class: kind, type: 'button', onclick: () => close(true) }, action);
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -303,7 +310,7 @@ export function guardGrafana(link) {
 }
 
 // Общее состояние: адрес Grafana и отвечает ли она, сохранённые настройки
-export const shared = { info: null, settings: null, grafana: null };
+export const shared = { user:null, info: null, settings: null, grafana: null };
 
 // Поля поиска на всех страницах
 (() => {

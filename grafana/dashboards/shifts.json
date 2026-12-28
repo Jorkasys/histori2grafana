@@ -1,0 +1,107 @@
+{
+  "uid": "h2g-shifts",
+  "title": "Смены и готовность архива",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "calendar_id",
+        "label": "Календарь",
+        "type": "query",
+        "datasource": {
+          "type": "postgres",
+          "uid": "historian-db"
+        },
+        "query": "SELECT DISTINCT calendar_name AS __text, calendar_id::text AS __value FROM public.h2g_shifts ORDER BY 1",
+        "definition": "SELECT DISTINCT calendar_name AS __text, calendar_id::text AS __value FROM public.h2g_shifts ORDER BY 1",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": {}
+      },
+      {
+        "name": "shift",
+        "label": "Смена",
+        "type": "query",
+        "datasource": {
+          "type": "postgres",
+          "uid": "historian-db"
+        },
+        "query": "SELECT 'Текущая смена' AS __text, 'now' AS __value UNION ALL SELECT 'Предыдущая смена', 'previous' UNION ALL SELECT * FROM (SELECT to_char(starts_at AT TIME ZONE zone,'YYYY-MM-DD HH24:MI') || ' · ' || shift_name, extract(epoch FROM starts_at)::text FROM public.h2g_shifts WHERE calendar_id::text = ${calendar_id:sqlstring} AND starts_at <= now() ORDER BY starts_at DESC LIMIT 100) AS recent",
+        "definition": "SELECT 'Текущая смена' AS __text, 'now' AS __value UNION ALL SELECT 'Предыдущая смена', 'previous' UNION ALL SELECT * FROM (SELECT to_char(starts_at AT TIME ZONE zone,'YYYY-MM-DD HH24:MI') || ' · ' || shift_name, extract(epoch FROM starts_at)::text FROM public.h2g_shifts WHERE calendar_id::text = ${calendar_id:sqlstring} AND starts_at <= now() ORDER BY starts_at DESC LIMIT 100) AS recent",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": {
+          "text": "Текущая смена",
+          "value": "now"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Выбранная смена",
+      "description": "Интервал задаёт переменная смены. Общий выбор времени не влияет на таблицу.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 5
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "historian-db"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "datasource": {
+            "type": "postgres",
+            "uid": "historian-db"
+          },
+          "rawSql": "WITH picked AS (SELECT * FROM public.h2g_shifts WHERE calendar_id::text = ${calendar_id:sqlstring} AND CASE ${shift:sqlstring} WHEN 'now' THEN is_current WHEN 'previous' THEN ends_at <= now() ELSE extract(epoch FROM starts_at)::text = ${shift:sqlstring} END ORDER BY starts_at DESC LIMIT 1) SELECT shift_name AS \"Смена\", work_date::text AS \"Сутки\", zone AS \"Часовой пояс\", to_char(starts_at AT TIME ZONE zone,'DD.MM.YYYY HH24:MI') AS \"Начало\", to_char(ends_at AT TIME ZONE zone,'DD.MM.YYYY HH24:MI') AS \"Окончание\", effective::text AS \"Версия\" FROM picked"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Копирование к концу выбранной смены или текущему моменту",
+      "description": "Минимальная отметка среди активных тегов с известным временем копирования. Для расчёта проверьте качество отдельных тегов.",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "historian-db"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "editorMode": "code",
+          "rawQuery": true,
+          "datasource": {
+            "type": "postgres",
+            "uid": "historian-db"
+          },
+          "rawSql": "WITH picked AS (SELECT * FROM public.h2g_shifts WHERE calendar_id::text = ${calendar_id:sqlstring} AND CASE ${shift:sqlstring} WHEN 'now' THEN is_current WHEN 'previous' THEN ends_at <= now() ELSE extract(epoch FROM starts_at)::text = ${shift:sqlstring} END ORDER BY starts_at DESC LIMIT 1) SELECT source_id AS \"Источник\", active_tags AS \"Тегов\", unverified_tags AS \"Без начала архива\", oldest_sync AS \"Скопировано до\", CASE WHEN oldest_sync IS NULL THEN NULL ELSE greatest(0,extract(epoch FROM least(now(),ends_at)-oldest_sync))::bigint END AS \"Отставание, с\" FROM public.h2g_source_health CROSS JOIN picked ORDER BY source_id"
+        }
+      ]
+    }
+  ]
+}

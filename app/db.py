@@ -6,19 +6,19 @@ import asyncio
 import json
 import logging
 import time
-from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Sequence
 
 import asyncpg
 
 from .config import Settings
 from .historian import Tag
+from .migrations import apply_migrations
+from . import changes
 
 log = logging.getLogger("db")
 
-SCHEMA = Path(__file__).with_name("schema.sql")
 VALUE_COLUMNS = ("ts", "tag_id", "value", "value_text", "quality")
 # Сырые данные старше этого срока TimescaleDB сжимает (в 10–20 раз)
 COMPRESS_AFTER = "7 days"
@@ -48,7 +48,7 @@ class Database:
         self.history_revision = 0
 
     # ---------------------------------------------------------------- запуск
-    async def connect(self, wait_s: float = 120) -> None:
+    async def connect(self, wait_s: float = 120, *, migrate: bool = True) -> None:
         """Подключиться, дождавшись базы: при старте контейнеров она может
         подняться позже приложения."""
         s = self.settings
@@ -64,7 +64,12 @@ class Database:
                     raise
                 log.info("база %s:%s пока недоступна (%s) — жду", s.db_host, s.db_port, exc)
                 await asyncio.sleep(3)
-        await self.migrate()
+        try:
+            if migrate:
+                await self.migrate()
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
         if self.pool is not None:
@@ -77,37 +82,70 @@ class Database:
 
     async def migrate(self) -> None:
         async with self.acquire() as conn:
-            # В Docker база идёт с TimescaleDB, в комплекте без Docker это обычный
-            # PostgreSQL. Приложение работает с обеими
+            await apply_migrations(conn)
             available = await conn.fetchval(
-                "SELECT count(*) FROM pg_available_extensions WHERE name = 'timescaledb'")
-            if available:
+                "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb')")
+            installed = await conn.fetchval(
+                "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
+            preload = await conn.fetchval("SHOW shared_preload_libraries")
+            loaded = any(entry.strip().strip('"').replace("\\", "/").rsplit("/", 1)[-1]
+                         in ("timescaledb", "timescaledb.dll", "timescaledb.so")
+                         for entry in preload.split(","))
+            if installed and not loaded:
+                raise RuntimeError("В этой базе установлен TimescaleDB. Добавьте timescaledb "
+                                   "в shared_preload_libraries и перезапустите PostgreSQL.")
+            has_history = await conn.fetchval("SELECT EXISTS (SELECT FROM tag_value)")
+            if available and not installed and not loaded:
+                log.info("TimescaleDB доступна на диске. Для подключения загрузите её через "
+                         "shared_preload_libraries. Пока используется PostgreSQL.")
+            if available and loaded and not installed and not has_history:
                 try:
                     await conn.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
+                    installed = await conn.fetchval(
+                        "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
                 except asyncpg.PostgresError as exc:
+                    if conn.is_closed():
+                        raise RuntimeError("PostgreSQL прервал подключение при загрузке TimescaleDB. "
+                                           "Проверьте журнал сервера и версию расширения.") from exc
                     log.warning("TimescaleDB не подключилась (%s) — данные хранятся в "
                                 "обычных таблицах PostgreSQL", exc)
-            else:
-                log.info("база — PostgreSQL без TimescaleDB: данные хранятся в обычных таблицах")
-            self.timescale = bool(await conn.fetchval(
-                "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'"))
-            await conn.execute(SCHEMA.read_text(encoding="utf-8"))
+            self.timescale = bool(installed and await conn.fetchval("""
+                SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables
+                    WHERE hypertable_schema = 'public' AND hypertable_name = 'tag_value')
+            """))
+            if installed and not self.timescale and not has_history:
+                await conn.execute(
+                    "SELECT create_hypertable('tag_value', 'ts', "
+                    "chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE)")
+                self.timescale = True
             if self.timescale:
                 await self._timescale(conn)
             else:
-                await conn.execute(
-                    "ALTER TABLE tag_value SET (autovacuum_vacuum_scale_factor = 0.02, "
-                    "autovacuum_vacuum_threshold = 1000)")
+                if available and loaded and has_history:
+                    log.info("tag_value хранится в PostgreSQL. Перенос в TimescaleDB выполняется отдельно")
+                options = await conn.fetchval(
+                    "SELECT reloptions FROM pg_class WHERE oid = 'tag_value'::regclass") or []
+                if not any(o.startswith("autovacuum_vacuum_scale_factor=") for o in options):
+                    await conn.execute(
+                        "ALTER TABLE tag_value SET (autovacuum_vacuum_scale_factor = 0.02, "
+                        "autovacuum_vacuum_threshold = 1000)")
+            if installed:
+                # Результаты расчётов создаются пустыми при миграции. Заполненную таблицу
+                # при добавлении TimescaleDB вручную оставляем для отдельного обслуживания.
+                await conn.execute("""
+                    DO $$ BEGIN
+                        IF NOT EXISTS (SELECT FROM calculated_value LIMIT 1) THEN
+                            PERFORM create_hypertable('calculated_value', 'ends_at',
+                                chunk_time_interval => interval '7 days', if_not_exists => true);
+                        END IF;
+                    END $$
+                """)
         await self.ensure_reader()
 
     async def _timescale(self, conn) -> None:
-        await conn.execute(
-            "SELECT create_hypertable('tag_value', 'ts', "
-            "chunk_time_interval => INTERVAL '1 day', migrate_data => TRUE, "
-            "if_not_exists => TRUE)")
         enabled = await conn.fetchval(
             "SELECT compression_enabled FROM timescaledb_information.hypertables "
-            "WHERE hypertable_name = 'tag_value'")
+            "WHERE hypertable_schema = 'public' AND hypertable_name = 'tag_value'")
         try:
             if not enabled:
                 await conn.execute(
@@ -129,17 +167,33 @@ class Database:
         role = quote_ident(s.reader_user)
         try:
             async with self.acquire() as conn:
-                exists = await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1",
-                                             s.reader_user)
-                if not exists:
+                existing = await conn.fetchrow("""
+                    SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+                        OR rolname=current_user OR EXISTS (
+                            SELECT FROM pg_auth_members WHERE member=r.oid
+                        ) AS privileged
+                    FROM pg_roles r WHERE rolname=$1
+                """, s.reader_user)
+                if existing and existing["privileged"]:
+                    raise RuntimeError("Для Grafana нужна отдельная роль чтения без членства в других ролях.")
+                if not existing:
                     await conn.execute(f"CREATE ROLE {role} LOGIN")
                 await conn.execute(
                     f"ALTER ROLE {role} WITH LOGIN PASSWORD {quote_literal(s.reader_password)}")
+                await conn.execute(f"ALTER ROLE {role} SET default_transaction_read_only = on")
+                await conn.execute(f"ALTER ROLE {role} SET statement_timeout = '30s'")
+                await conn.execute(f"REVOKE ALL ON user_account, audit_log FROM {role}")
                 await conn.execute(
                     f"GRANT CONNECT ON DATABASE {quote_ident(s.db_name)} TO {role}")
                 await conn.execute(f"GRANT USAGE ON SCHEMA public TO {role}")
                 await conn.execute(
-                    f"GRANT SELECT ON tag, tag_value, tag_sync, tag_latest TO {role}")
+                    f"GRANT SELECT ON tag, tag_value, tag_sync, tag_latest, h2g_source_health, h2g_shifts TO {role}")
+                await conn.execute(f"GRANT SELECT ON h2g_calculated_values TO {role}")
+                await conn.execute(f"GRANT SELECT ON h2g_balance_results TO {role}")
+                await conn.execute(f"GRANT SELECT ON h2g_events, h2g_event_status, h2g_event_signals TO {role}")
+                await conn.execute(f"""GRANT SELECT ON h2g_balance_catalog, h2g_balance_signals,
+                    h2g_balance_windows, h2g_balance_detail, h2g_job_health, h2g_calendar_days,
+                    dashboard_status, h2g_metric_windows TO {role}""")
         except asyncpg.PostgresError as exc:
             log.warning("не удалось настроить учётную запись Grafana %s: %s", s.reader_user, exc)
 
@@ -231,27 +285,36 @@ class Database:
         async with self.acquire() as conn:
             async with conn.transaction():
                 await self._lock_tags(conn, ids)
-                if self.timescale:
-                    deleted = await conn.fetch(
-                        "DELETE FROM tag_value WHERE tag_id = ANY($1::int[]) "
-                        "AND ts > $2 AND ts <= $3 RETURNING tag_id", ids, start, end)
-                    if records:
-                        await conn.copy_records_to_table("tag_value", records=records,
-                                                         columns=VALUE_COLUMNS)
-                    delta = Counter(r[1] for r in records)
-                    delta.subtract(r["tag_id"] for r in deleted)
-                else:
-                    delta = await self._write_postgres(conn, ids, start, end, records)
-                await conn.execute(
+                watermarks = await conn.fetch("""
+                    SELECT tag_id,synced_from,synced_until FROM tag_sync WHERE tag_id=ANY($1::int[])
+                """, ids)
+                previous = {key:lower for key,lower,_ in watermarks}
+                changed = await self._write_values(conn, ids, start, end, records)
+                marks = await conn.fetch(
                     """
-                    INSERT INTO tag_sync (tag_id, synced_until, row_count)
-                    SELECT unnest($1::int[]), $2, unnest($3::bigint[])
+                    INSERT INTO tag_sync (tag_id, synced_until, row_count, synced_from)
+                    SELECT unnest($1::int[]), $2, unnest($3::bigint[]), $4
                     ON CONFLICT (tag_id) DO UPDATE
                         SET synced_until = greatest(tag_sync.synced_until, EXCLUDED.synced_until),
                             row_count    = greatest(tag_sync.row_count + EXCLUDED.row_count, 0),
+                            synced_from  = CASE
+                                WHEN tag_sync.synced_until < $4 THEN $4
+                                WHEN tag_sync.synced_from IS NULL AND $2 >= tag_sync.synced_until THEN $4
+                                WHEN tag_sync.synced_from <= $2 THEN least(tag_sync.synced_from, $4)
+                                ELSE tag_sync.synced_from
+                            END,
                             updated_at   = now()
+                    RETURNING tag_id,synced_from
                     """,
-                    ids, end, [delta.get(i, 0) for i in ids])
+                    ids, end, [changed[i][0] if i in changed else 0 for i in ids], start)
+                # Продвижение верхней границы без правок не меняет готовые окна.
+                # Нижняя граница влияет на ранее неизвестные данные и исходное состояние.
+                boundary_changes = {key for key, lower in marks if key in previous and previous[key] != lower}
+                bounds = {key: (first, last) for key, (_, first, last) in changed.items()
+                          if key not in boundary_changes}
+                await changes.record(conn, bounds.keys() | boundary_changes, bounds)
+                # Продвижение без измерений тоже заменяет UNSYNCED в журнале состояний.
+                await changes.notify_events(conn, ids, start, end, watermarks)
 
     @staticmethod
     async def _lock_tags(conn, ids: Sequence[int]) -> None:
@@ -259,15 +322,17 @@ class Database:
         await conn.fetch("SELECT tag_id FROM tag WHERE tag_id = ANY($1::int[]) "
                          "ORDER BY tag_id FOR NO KEY UPDATE", ids)
 
-    async def _write_postgres(self, conn, ids, start, end, records) -> dict[int, int]:
+    async def _write_values(self, conn, ids, start, end, records):
+        """Для изменённых тегов вернуть приращение числа строк и границы правок."""
         if not records:
             removed = await conn.fetch("""
                 WITH removed AS (
                     DELETE FROM tag_value WHERE tag_id = ANY($1::int[]) AND ts > $2 AND ts <= $3
-                    RETURNING tag_id
-                ) SELECT tag_id, -count(*) AS delta FROM removed GROUP BY tag_id
+                    RETURNING tag_id,ts
+                ) SELECT tag_id,-count(*) AS delta,min(ts) AS first,max(ts) AS last
+                  FROM removed GROUP BY tag_id
                 """, ids, start, end)
-            return {r["tag_id"]: r["delta"] for r in removed}
+            return {key: (delta, first, last) for key, delta, first, last in removed}
 
         # Когда окно полностью новое, оставляем прямой COPY без промежуточной таблицы.
         existing = await conn.fetchval("SELECT EXISTS (SELECT 1 FROM tag_value "
@@ -275,13 +340,26 @@ class Database:
                                        ids, start, end)
         if not existing:
             await conn.copy_records_to_table("tag_value", records=records, columns=VALUE_COLUMNS)
-            return Counter(r[1] for r in records)
+            changed = {}
+            for ts, key, *_ in records:
+                count, first, last = changed.get(key, (0, ts, ts))
+                changed[key] = (count + 1, min(first, ts), max(last, ts))
+            return changed
 
         # Таблица живёт в одном соединении пула и очищается при фиксации окна.
         if not await conn.fetchval("SELECT to_regclass('pg_temp.h2g_incoming') IS NOT NULL"):
             await conn.execute("CREATE TEMP TABLE h2g_incoming (LIKE tag_value) ON COMMIT DELETE ROWS")
+            await conn.execute("""
+                CREATE TEMP TABLE h2g_replaced (
+                    tag_id int NOT NULL, ts timestamptz NOT NULL, delta bigint NOT NULL
+                ) ON COMMIT DELETE ROWS
+            """)
         await conn.copy_records_to_table("h2g_incoming", records=records, columns=VALUE_COLUMNS)
-        changed = await conn.fetch("""
+        # На сжатом чанке TimescaleDB 2.18.2 совмещение DELETE и INSERT одной
+        # метки в соседних CTE может удалить и исправленное значение. Фиксируем
+        # изменённые ключи до записи, затем строго упорядочиваем операции.
+        # Обе временные таблицы и запись границ входят в транзакцию write_window.
+        changes_count = await conn.execute("""
             WITH stored AS MATERIALIZED (
                 SELECT ts, tag_id, value, value_text, quality FROM tag_value
                 WHERE tag_id = ANY($1::int[]) AND ts > $2 AND ts <= $3
@@ -289,27 +367,30 @@ class Database:
                 SELECT * FROM stored EXCEPT ALL SELECT * FROM pg_temp.h2g_incoming
             ), missing AS (
                 SELECT * FROM pg_temp.h2g_incoming EXCEPT ALL SELECT * FROM stored
-            ), removed AS (
-                DELETE FROM tag_value v USING (
-                    SELECT DISTINCT tag_id, ts FROM extra
-                ) x WHERE v.tag_id = x.tag_id AND v.ts = x.ts
-                    AND v.tag_id = ANY($1::int[]) AND v.ts > $2 AND v.ts <= $3
-                RETURNING v.tag_id
-            ), inserted AS (
-                INSERT INTO tag_value (ts, tag_id, value, value_text, quality)
-                SELECT i.ts, i.tag_id, i.value, i.value_text, i.quality
-                FROM pg_temp.h2g_incoming i JOIN (SELECT DISTINCT tag_id, ts FROM extra) x
-                    USING (tag_id, ts)
-                UNION ALL
-                SELECT m.* FROM missing m
-                WHERE NOT EXISTS (SELECT 1 FROM extra x WHERE x.tag_id = m.tag_id AND x.ts = m.ts)
-                RETURNING tag_id
-            ) SELECT tag_id, sum(n) AS delta FROM (
-                SELECT tag_id, count(*) AS n FROM inserted GROUP BY tag_id
-                UNION ALL SELECT tag_id, -count(*) FROM removed GROUP BY tag_id
-            ) counts GROUP BY tag_id
+            )
+            INSERT INTO pg_temp.h2g_replaced
+            SELECT tag_id, ts, sum(n) FROM (
+                SELECT tag_id,ts,1 AS n FROM missing
+                UNION ALL SELECT tag_id,ts,-1 AS n FROM extra
+            ) counts GROUP BY tag_id, ts
             """, ids, start, end)
-        return {r["tag_id"]: int(r["delta"]) for r in changed}
+        if changes_count == "INSERT 0 0":
+            return {}
+        await conn.execute("""
+            DELETE FROM tag_value v USING pg_temp.h2g_replaced x
+            WHERE v.tag_id=x.tag_id AND v.ts=x.ts
+              AND v.tag_id=ANY($1::int[]) AND v.ts>$2 AND v.ts<=$3
+            """, ids, start, end)
+        await conn.execute("""
+            INSERT INTO tag_value (ts, tag_id, value, value_text, quality)
+            SELECT i.ts,i.tag_id,i.value,i.value_text,i.quality
+            FROM pg_temp.h2g_incoming i JOIN pg_temp.h2g_replaced USING (tag_id,ts)
+            """)
+        changed = await conn.fetch("""
+            SELECT tag_id,sum(delta)::bigint,min(ts),max(ts)
+            FROM pg_temp.h2g_replaced GROUP BY tag_id
+            """)
+        return {key: (delta, first, last) for key, delta, first, last in changed}
 
     async def reset_data(self, source: str = "main") -> None:
         """Удалить все скопированные значения и отметки: копирование начнётся
@@ -327,6 +408,7 @@ class Database:
         # Прямой фильтр по tag_id ограничивает удаление сегментами выбранного источника.
         await conn.execute("DELETE FROM tag_value WHERE tag_id = ANY($1::int[])", ids)
         await conn.execute("DELETE FROM tag_sync WHERE tag_id = ANY($1::int[])", ids)
+        await changes.record(conn, ids)
 
     # ------------------------------------------------------------------ чтение
     async def stats(self) -> dict[str, Any]:
@@ -475,7 +557,8 @@ class Database:
         return out
 
     async def raw_values(self, names: Sequence[str], start: datetime, end: datetime,
-                         limit: int) -> dict[str, dict[str, Any]]:
+                         limit: int, *, half_open: bool = False, connection=None,
+                         previous: bool = False) -> dict[str, dict[str, Any]]:
         """Значения тегов для скриптов в том виде, как они скопированы, без усреднения.
 
         Возвращает {имя из скрипта: {name, unit, datatype, t, v, end, too_many, seed}}.
@@ -486,9 +569,9 @@ class Database:
             return {}
         wanted = {n.lower(): n for n in names}
         out: dict[str, dict[str, Any]] = {}
-        async with self.acquire() as conn:
+        async with (nullcontext(connection) if connection is not None else self.acquire()) as conn:
             tags = await conn.fetch(
-                "SELECT t.tag_id, t.name, t.unit, t.datatype, s.synced_until "
+                "SELECT t.tag_id, t.name, t.unit, t.datatype, s.synced_until, s.synced_from "
                 "FROM tag t LEFT JOIN tag_sync s USING (tag_id) "
                 "WHERE lower(t.name) = ANY($1::text[]) ORDER BY t.tag_id", list(wanted))
             for tag in tags:
@@ -499,21 +582,29 @@ class Database:
                         "t": [], "v": [], "end": end.timestamp(), "too_many": False,
                         "seed": False}
                 out[key] = item
+                if half_open:
+                    item["synced_from"] = tag["synced_from"].timestamp() if tag["synced_from"] else None
                 if tag["datatype"] == "string":
                     continue
+                bounds = "ts >= $2 AND ts < $3" if half_open else "ts > $2 AND ts <= $3"
                 rows = await conn.fetch(
                     "SELECT ts, CASE WHEN quality = 0 THEN value END AS v FROM tag_value "
-                    "WHERE tag_id = $1 AND ts > $2 AND ts <= $3 ORDER BY ts LIMIT $4",
+                    f"WHERE tag_id = $1 AND {bounds} ORDER BY ts LIMIT $4",
                     tag["tag_id"], start, end, limit + 1)
                 if len(rows) > limit:
                     item["too_many"] = True
                     continue
-                before = await conn.fetchrow(
+                before = None if half_open else await conn.fetchrow(
                     "SELECT ts, CASE WHEN quality = 0 THEN value END AS v FROM tag_value "
                     "WHERE tag_id = $1 AND ts <= $2 ORDER BY ts DESC LIMIT 1",
                     tag["tag_id"], start)
                 if before is not None:
                     item["seed"] = before["ts"] < start
+                    if previous and not item["seed"]:
+                        item["previous"] = await conn.fetchval(
+                            "SELECT CASE WHEN quality = 0 THEN value END FROM tag_value "
+                            "WHERE tag_id = $1 AND ts < $2 ORDER BY ts DESC LIMIT 1",
+                            tag["tag_id"], start)
                     item["t"].append(start.timestamp())
                     item["v"].append(before["v"])
                 item["t"] += [r["ts"].timestamp() for r in rows]
@@ -555,14 +646,23 @@ class Database:
     async def save_script(self, script_id: int | None, name: str, code: str) -> int | None:
         """Создать (script_id=None) или изменить скрипт. Вернёт None, если такого
         скрипта нет, а при повторе имени бросит asyncpg.UniqueViolationError."""
-        async with self.acquire() as conn:
+        async with self.acquire() as conn, conn.transaction():
             if script_id is None:
-                return await conn.fetchval(
+                script_id = await conn.fetchval(
                     "INSERT INTO script (name, code) VALUES ($1, $2) RETURNING script_id",
                     name, code)
-            return await conn.fetchval(
-                "UPDATE script SET name = $2, code = $3, updated_at = now() "
-                "WHERE script_id = $1 RETURNING script_id", script_id, name, code)
+            else:
+                script_id = await conn.fetchval(
+                    "UPDATE script SET name = $2, code = $3, updated_at = now() "
+                    "WHERE script_id = $1 RETURNING script_id", script_id, name, code)
+            if script_id is not None:
+                await conn.execute("""
+                    INSERT INTO script_revision
+                    SELECT script_id, (SELECT coalesce(max(revision), 0) + 1
+                                       FROM script_revision WHERE script_id = $1),
+                           name, code, updated_at FROM script WHERE script_id = $1
+                """, script_id)
+            return script_id
 
     async def delete_script(self, script_id: int) -> bool:
         async with self.acquire() as conn:

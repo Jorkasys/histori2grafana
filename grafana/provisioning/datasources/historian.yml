@@ -34,5 +34,8 @@ datasources:
     isDefault: true
     editable: false
     jsonData:
+      httpHeaderName1: X-H2G-Graphite
       graphiteVersion: "1.1"
       graphiteType: default
+    secureJsonData:
+      httpHeaderValue1: $H2G_GRAPHITE_TOKEN

@@ -1,18 +1,18 @@
 == Short description ==
-historian2grafana gives site engineers a browser-based view of production measurements recorded in AVEVA Historian. It reads selected process tags from one or more archives, keeps a local history in PostgreSQL and presents trends and calculated indicators in the application and Grafana. For example, an engineer can select a shift, plot box weight against its target and display the cumulative weight deviation in kilograms. The application reads from the production archive. It sends no commands to production equipment.
+historian2grafana reads archived signals into PostgreSQL and makes local data available to Grafana.
 
 == Requirements ==
 === Functional Requirements ===
 {| class="wikitable"
 ! Function !! Requestor's response
 |-
-| Connect to data sources || Configure one or more AVEVA Historian SQL Server connections. For each source, test login, tag discovery and history reads. Select tags with include/exclude patterns. Each source has its own schedule and progress.
+| Connect to data sources || Configure independent read-only sources. Use synthetic labels such as A and B in examples.
 |-
 | Collect production history || Load a configurable initial period (24 hours by default), then poll for new records (5 seconds by default). Store the tag, timestamp, value and quality. Resume from saved copy progress after an interruption and reread an overlapping interval to pick up late changes without duplicating matching records.
 |-
 | Inspect and export data || Compare multiple tags over a selected period, use separate scales for different engineering units and export the selected series to CSV.
 |-
-| Calculate indicators || Run saved scripts on the local data to identify peaks and threshold excursions, aggregate by day, week or month, and calculate running totals. For box weight, calculate measured weight minus target for each weighing. Positive deviations give overweight, the magnitude of negative deviations gives underweight, and their signed sum gives net deviation. Counting boxes requires a validated one-to-one relationship between archive events and weighings.
+| Calculate indicators || Calculate statistics and cumulative deviations on synthetic signals A and B.
 |-
 | Publish results || Display a calculated series as a trend or a single result as a numeric card. Save the selected panels as a Grafana dashboard. Users can select tags and scripts in Grafana without writing SQL.
 |}
@@ -21,9 +21,9 @@ historian2grafana gives site engineers a browser-based view of production measur
 {| class="wikitable"
 ! Requirement name !! Requestor's response
 |-
-| Data classification || Scope includes equipment and process tag names, values, timestamps, quality, production trends, calculated deviations and exported reports. Data owner to assign the Mars classification for the approved tag set and derived reports. Connection credentials require separate protection.
+| Data classification || Store signals, configuration, logs and exports locally.
 |-
-| Personal data || The weighing use case requires equipment and measurement data only. String tags, tag descriptions, configured Windows/SQL login names, Grafana accounts and host/access logs may contain personal identifiers. Confirm selected fields, whether accounts identify employees or contractors, and the number of individuals in each applicable category. Record zero only for a verified category.
+| Personal data || Use synthetic values in examples. Store account information and access logs locally.
 |-
 | Availability || An outage delays analytics and dashboards. Historian acquisition operates independently. Service window [hours/month], acceptable unplanned downtime [hours/month] and planned maintenance [hours/month] require site-owner approval. Monthly availability (%) = 100 × (1 − unplanned downtime / (service hours − planned downtime)), using hours within the agreed service window.
 |-
@@ -33,11 +33,11 @@ historian2grafana gives site engineers a browser-based view of production measur
 |-
 | Recovery point objective in case of unplanned downtime || For an interruption with the local database intact, the collector resumes from its saved progress. Recovery of the complete interval depends on the source retaining those records. Agree the maximum acceptable unrecoverable gap [minutes/hours] and verify by interrupting collection and comparing the recovered interval with Historian.
 |-
-| Total number of users || Intended users are site engineers analysing process data and personnel authorised to configure collection and dashboards. Confirm [named users], [peak concurrent viewers], [maintainers] and [peak usage hours] with the site.
+| Total number of users || Choose roles for each user.
 |-
-| Total number of transactions/requests per time period || At the default 5-second interval, one continuously running source schedules approximately 17,280 polling cycles per 24 hours. A cycle can issue several SQL queries and return many measurements. Record actual cycles/day, rows/day, dashboard requests/day and peak concurrent viewers during a representative shift.
+| Total number of transactions/requests per time period || Measure the number of requests per period under representative load.
 |-
-| Performance || For pilot acceptance, measure time from an archived timestamp to the first visible point on a live panel. A delay of 10–15 seconds was identified as tolerable when discussing the prospective second archive. Confirm the target for the current AVEVA deployment. Measure raw trends and calculated Stat panels separately. Also time opening a 24-hour trend and calculating a shift total, recording tag count, rows, concurrent viewers and 95th-percentile time. Site results and acceptance limits are pending.
+| Performance || Measure the delay from the archive timestamp to the first visible point on a panel.
 |}
 
 === Support Requirements ===
@@ -57,45 +57,45 @@ Diagram deferred.
 |-
 | AVEVA Historian || The production archive from which the application reads process measurements.
 |-
-| Tag || A named measurement or signal, such as the weight reported by a checkweigher.
+| Tag || A named signal, for example Signal_A.
 |-
 | Collector || The application component that reads selected tags and maintains a local copy with per-tag progress.
 |-
 | PostgreSQL || Local database containing copied measurements, collection settings, progress and saved calculation scripts.
 |-
-| Grafana Stat || A dashboard panel displaying a single calculated value, such as total overweight in kilograms.
+| Grafana Stat || A panel that displays a single calculated value.
 |-
 | Graphite-compatible API || The application's query interface through which Grafana requests tag series and script results.
 |}
 
 == Dataflow Diagram ==
-Level 0 and Level 1 diagrams deferred. The same glossary applies.
+Source → local archive → analysis → Grafana
 
 == System Design ==
 {| class="wikitable"
 ! Category !! Solution
 |-
-| Hosting model || The reviewed configuration is the Windows offline package without Docker. The application, PostgreSQL and Grafana run on one Windows host. Confirm the production host, site/network segment, physical or virtual hosting and operational owner.
+| Hosting model || Local installation. Keep deployment details separately.
 |-
-| Non-prod environments || The repository provides automated tests and a Historian emulator. A dedicated site test environment, representative tag set and release acceptance process require confirmation.
+| Non-prod environments || Use isolated instances and synthetic data for verification.
 |-
 | Operating system || The offline package targets 64-bit Windows 10/11. Record the actual host edition, build and site support status.
 |-
-| Special Platforms || AVEVA Historian provides the source data. Grafana provides dashboards. The packaged components run locally and can operate without internet access.
+| Special Platforms || See README for supported connectors.
 |-
-| Database software || Microsoft SQL Server exposes the AVEVA Historian Runtime database. PostgreSQL 16 stores the local analytical copy. The reviewed Windows package uses standard PostgreSQL without the TimescaleDB extension.
+| Database software || PostgreSQL with optional TimescaleDB.
 |-
 | Encryption || The package serves the application and Grafana over HTTP. The Grafana PostgreSQL datasource uses a loopback connection with SSL disabled. SQL Server transport protection depends on the client driver and server configuration. The ODBC configuration allows trust of the server certificate for supported drivers. Explicit Historian passwords, when used, are stored in application settings without application-level encryption. Confirm site TLS, host and backup encryption, file permissions and credential handling.
 |-
 | Sizing || Allow approximately 2 GB for the Windows package, plus disk for production history, indexes, Grafana state, logs and backups. Use measured daily PostgreSQL growth × retention days, then add working space for maintenance. Record host CPU, RAM, usable disk, tag count, rows/day and measured growth during the pilot.
 |-
-| Application accessibility || Browser access to the application on TCP 8000 and Grafana on TCP 3000 by default. The application listens on all host interfaces. PostgreSQL listens on loopback, TCP 55432 by default. Confirm which workstations or groups may reach each web interface.
+| Application accessibility || The Windows package uses local access to the application. See docs/ACCESS.md for Grafana access.
 |-
-| Authentication || The application's management UI and API have no built-in user sign-in. Grafana enables anonymous Viewer access and has a local administrator account in the standard package. Historian supports Windows integrated authentication or an explicit login. Confirm the approved production access mechanism for both web interfaces.
+| Authentication || Use separate app and Grafana accounts. See docs/ACCESS.md.
 |-
-| Authorization || Grafana Viewer can view dashboards. The separate Grafana database role can read the specified telemetry relations. The application API has no per-user role checks for changing sources, starting/stopping collection, editing scripts or saving/deleting dashboards. Grafana Viewer permissions do not govern these API operations. Confirm how management access will be restricted at the site.
+| Authorization || Application roles are separate from Grafana roles. Assign Viewer in Grafana for dashboard access only.
 |-
-| Integrations || The collector initiates read-only queries to AVEVA Historian over SQL Server/TDS (normally TCP 1433 or the configured instance port). It writes to local PostgreSQL. Grafana queries the application through its Graphite-compatible HTTP API or reads telemetry directly from PostgreSQL. The application saves dashboard definitions as JSON files loaded by Grafana. FactoryTalk Historian SE via PI Data Archive is a prospective integration. TCP 5450 reachability was checked from the application host. Connector implementation, licensing and successful tag reads are outstanding.
+| Integrations || Read the configured archive using an appropriate connector. Grafana reads local results via the Graphite API and PostgreSQL.
 |-
 | Application logging || Per-source events and recent polling cycles are visible on the Copying page. Runtime messages go to the launcher console. PostgreSQL and Grafana write local logs, including data\postgres.log and data\grafana.log. Confirm log retention and any central collection.
 |-
@@ -109,7 +109,7 @@ Level 0 and Level 1 diagrams deferred. The same glossary applies.
 |}
 
 == Infrastructure Diagram ==
-Diagram deferred.
+See README for the component diagram.
 
 === Service accounts ===
 {| class="wikitable"
@@ -129,10 +129,10 @@ The reviewed package targets 64-bit Windows. It needs a writable installation di
 
 == Setup Instruction ==
 # Follow the repository README section for the Windows package without Docker. Extract the approved offline build to a short, writable path with Latin characters. Record the deployed version and approved internal package location.
-# Before network access is enabled, agree who can reach the management UI and Grafana, apply site access controls and replace the package's default credentials. Verify that the approved access path enforces the intended permissions.
-# Start the package using start.bat. Open the local application and configure the AVEVA SQL Server endpoint, authentication method, include/exclude tag patterns, initial history window and poll interval.
+# Create the first application administrator locally using admin.bat. Set up separate Grafana access.
+# Launch start.bat and sign in.
 # Run the connection test. Verify login, tag discovery and a sample history read. Start copying and compare a known tag's time, value and quality with the source.
-# Open a trend and a numeric Stat panel in Grafana. For the weighing use case, reconcile results against a shift with known box counts and weights. Record the test interval and result.
+# Compare a Stat panel with a manual calculation on the same synthetic interval.
 
 == Backup and Recovery ==
 Proposed procedure for the Windows package. The site backup schedule, destination, retention period, recovery owner and latest DR test result require confirmation.
@@ -145,23 +145,7 @@ Proposed procedure for the Windows package. The site backup schedule, destinatio
 DR test evidence: [test date, owner, backup identifier, achieved RTO/RPO, result and internal evidence reference].
 
 == Architecture Review Outcome ==
-'''Scope of review:''' Windows offline deployment of historian2grafana for read-only AVEVA Historian acquisition, local analytical storage, scripts, browser access and Grafana dashboards. Include management access, service identities, data retention and recovery. FactoryTalk integration is outside the current implementation.
-
-'''EA review reference:''' [assigned ticket]
-
-'''Solution Architect:''' [assigned name]
-
-'''EA Senior Architect:''' [assigned name]
-
-{| class="wikitable"
-! Review type !! Ticket # !! Outcome !! Comments
-|-
-| VcRM || [if applicable] || [reviewer decision] || Applicability and residual risk to be recorded by the responsible reviewer.
-|-
-| SAR || [assigned ticket] || [reviewer decision] || Record the agreed controls for management access, credentials and source connectivity.
-|-
-| EA || [assigned ticket] || [reviewer decision] || Record the architecture decision and any conditions of approval.
-|}
+Review access, restore procedures and logs. Keep the results locally.
 
 == Business Capability Mapping ==
-Business use: site manufacturing operations — monitoring production measurements and analysing process performance. [Process owner to select the exact capability name from the internal catalogue and enter it in the page template's highlight parameter.]
+Local analysis of time series.

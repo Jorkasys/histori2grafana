@@ -7,11 +7,9 @@ import { sourceOf, sourcePicker, sourceQuery } from './sources.js';
 
 const AUTH = [
   ['sql', 'Логин SQL Server',
-    'Отдельный логин SQL Server с правом чтения базы Runtime. Его выдаёт администратор ' +
-    'историка. Этот способ надёжнее всего.'],
+    'Потребуется доступ на чтение базы Runtime.'],
   ['windows', 'Учётная запись Windows',
-    'Доменная учётная запись, под которой вы входите в SSMS: логин в виде ДОМЕН\\логин ' +
-    '(например CORP\\ivanov) и пароль от неё.'],
+    'Введите ДОМЕН\\логин и пароль от доменной учётной записи.'],
 ];
 
 // Числовые поля и их пределы, как их проверяет приложение. Пустое поле значит
@@ -46,8 +44,8 @@ export async function connectionPage(view) {
   const sourceType = SOURCE_TYPES.find(([kind]) => kind === config.kind)?.[1];
 
   const f = {
-    server: el('input', { value: config.server, placeholder: 'HISTSRV01 или 10.20.30.40' }),
-    pi_attributes: el('textarea', { placeholder: 'Box_Weight = \\Цех\\Линия|Вес коробки' }),
+    server: el('input', { value: config.server, placeholder: 'Имя сервера или IP-адрес' }),
+    pi_attributes: el('textarea', { placeholder: 'Signal_A = \\A\\B|C' }),
     port: el('input', { value: config.port ?? '', placeholder: '1433', inputmode: 'numeric' }),
     database: el('input', { value: config.database }),
     user: el('input', { value: config.user, autocomplete: 'off' }),
@@ -55,7 +53,7 @@ export async function connectionPage(view) {
       type: 'password', autocomplete: 'new-password',
       placeholder: config.password_set ? SAVED_PASSWORD : '',
     }),
-    include: el('textarea', { placeholder: 'пустое поле: все теги историка\nили маски: Line1_*, Mixer_*' }),
+    include: el('textarea', { placeholder: 'пустое поле: все теги историка\nили маски: Signal_*, A_*' }),
     exclude: el('input', { value: config.exclude }),
     strings: el('input', { type: 'checkbox', checked: config.strings }),
     poll_s: el('input', { value: config.poll_s, inputmode: 'decimal' }),
@@ -146,7 +144,7 @@ export async function connectionPage(view) {
     clear(authBox);
     for (const [value, title, text] of AUTH) {
       const radio = el('input', { type: 'radio', name: 'auth', value, checked: auth === value,
-        onchange: () => { auth = value; drawAuth(); radio.focus(); } });
+        onchange: () => { auth = value; drawAuth(); authBox.querySelector(':checked')?.focus(); } });
       authBox.append(el('label', { class: auth === value ? 'on' : '' }, radio,
         el('div', {}, el('b', {}, title), el('span', {}, text))));
     }
@@ -281,7 +279,7 @@ export async function connectionPage(view) {
     }
   }
 
-  const sourceId = el('input', { id: 'source-id', maxlength: 32, required: true, placeholder: 'line2',
+  const sourceId = el('input', { id: 'source-id', maxlength: 32, required: true, placeholder: 'source2',
     autocomplete: 'off' });
   const kindInput = select(SOURCE_TYPES, 'aveva');
   kindInput.id = 'source-kind';
@@ -312,26 +310,27 @@ export async function connectionPage(view) {
     'Звёздочка заменяет любые символы, знак вопроса — один символ.', true);
   const excluded = field('exclude', 'Кроме тегов', 'Пустое поле значит без исключений.');
   const attrs = field('pi_attributes', 'Атрибуты PI AF *',
-    'По одному на строку: имя в приложении = \\Цех\\Линия|Атрибут. Путь задаётся относительно каталога PI AF.', true);
+    'По одному на строку: имя в приложении = \\A\\B|C. Путь задаётся относительно каталога PI AF.', true);
   masks.hidden = excluded.hidden = enterprise;
   attrs.hidden = !enterprise;
 
   view.append(
     el('h1', {}, 'Подключение к Historian'),
     el('div', { class: 'toolbar' }, sourcePicker(items, source, 'connection'),
+      el('span', { class: 'muted' }, sourceType || 'AVEVA Historian (SQL Server)'),
       el('details', { class: 'source-add' }, el('summary', {}, 'Добавить Historian'), addForm,
-        el('p', { class: 'hint' }, 'Имя используется в тегах, например line2::Box_Weight. ' +
+        el('p', { class: 'hint' }, 'Имя используется в тегах, например source2::Signal_A. ' +
           'Начните с латинской буквы. Допустимы цифры, дефис и подчёркивание.'))),
-    el('p', { class: 'lead' }, sourceType || 'AVEVA Historian (SQL Server)'),
+
 
     el('section', { class: 'card' },
-      el('h2', {}, '1. Сервер'),
+      el('h2', {}, 'Сервер'),
       el('div', { class: 'fields' },
         field('server', enterprise ? 'Сервер PI AF *' : pi ? 'Сервер PI Data Archive *' : 'Сервер историка *', hostHelp),
         port, database)),
 
     el('section', { class: 'card' },
-      el('h2', {}, '2. Вход'),
+      el('h2', {}, 'Вход'),
       pi ? el('p', { class: 'hint' }, 'Вход через учётную запись Windows, под которой запущен start.bat. ' +
         'Для проверки используйте ту же учётную запись, что в UDL.') : authBox,
       pi ? null : el('div', { class: 'fields', style: 'margin-top:12px' },
@@ -339,7 +338,7 @@ export async function connectionPage(view) {
         field('password', 'Пароль', 'Хранится в базе приложения и в интерфейсе не показывается.'))),
 
     el('section', { class: 'card' },
-      el('h2', {}, '3. Что копировать'),
+      el('h2', {}, 'Состав и глубина истории'),
       el('div', { class: 'fields' },
         masks, excluded, attrs,
         field('poll_s', 'Забирать новые значения раз в, с', 'Обычно 5 секунд.'),
@@ -347,7 +346,7 @@ export async function connectionPage(view) {
           '0 — только новые значения. Увеличение сохранённого диапазона удалит скопированную ' +
           'историю этого источника и запустит загрузку заново.'),
         el('label', { class: 'check wide' }, f.strings,
-          'Копировать и строковые теги (имя рецепта, номер партии)'))),
+          'Копировать и строковые теги (код категории, название режима)'))),
 
     advanced,
 

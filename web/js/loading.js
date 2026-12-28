@@ -90,27 +90,25 @@ export async function loadingPage(view) {
   const sourceStates = el('ul', { class: 'source-states', 'aria-label': 'Состояние источников' });
 
   view.append(
-    el('h1', {}, 'Копирование из историка'),
-    el('div', { class: 'toolbar' }, sourcePicker(items, source, 'loading')),
-    sourceStates,
-    el('div', { class: 'copy-head' },
-      el('div', { class: 'copy-status', 'aria-live': 'polite' }, stateText, stateSub),
-      el('span', { class: 'spacer' }),
-      btnToggle,
-      el('a', { class: 'btn', href: `#/connection?${query}` }, 'Настройки подключения')),
-    progressBox,
-    errorBox,
-    tapeBox,
-    tapeCaption,
-    el('div', { class: 'figures' },
-      el('section', { class: 'figgroup' }, el('h2', {}, 'Историк → база'),
-        el('div', { class: 'figrow' }, f.tags.node, f.behind.node, f.last.node)),
-      el('section', { class: 'figgroup' }, el('h2', {}, 'База приложения'),
-        el('div', { class: 'figrow' }, f.rows.node, f.size.node))),
+    el('div', { class: 'page-head' }, el('h1', {}, 'Копирование'), sourcePicker(items, source, 'loading')),
+    el('section', { class: 'card copy-panel' },
+      el('div', { class: 'copy-head' },
+        el('div', { class: 'copy-status', 'aria-live': 'polite' }, stateText, stateSub),
+        el('span', { class: 'spacer' }),
+        btnToggle,
+        el('a', { class: 'btn', href: `#/connection?${query}` }, 'Настройки подключения')),
+      progressBox,
+      errorBox,
+      tapeBox,
+      tapeCaption,
+      el('div', { class: 'figures' },
+        el('section', { class: 'figgroup' }, el('h2', {}, 'Историк → база'),
+          el('div', { class: 'figrow' }, f.tags.node, f.behind.node, f.last.node)),
+        el('section', { class: 'figgroup' }, el('h2', {}, 'База приложения'),
+          el('div', { class: 'figrow' }, f.rows.node, f.size.node))), sourceStates),
     el('section', { class: 'card' },
       el('h2', {}, 'Журнал'),
-      el('p', { class: 'hint' }, 'События копирования, новые сверху. Подробности ошибок есть и ' +
-        'в журнале приложения: окно start.bat или docker compose logs app.'),
+      el('p', { class: 'hint' }, 'Новые записи сверху. Подробности ошибок доступны в журнале приложения.'),
       journal, journalMore),
     tagsCard = el('section', { class: 'card' },
       el('h2', {}, 'Теги'),
@@ -141,7 +139,7 @@ export async function loadingPage(view) {
     const now = Date.now() / 1000 + offset;
     const from = now - TAPE_S;
     const cycles = (c.cycles || []).filter((x) => x.ts >= from);
-    const w = Math.max(tapeBox.clientWidth - 2, 300);
+    const w = Math.max(tapeBox.clientWidth, 260);
     const top = 8;
     const bottom = 82;
     const plot = bottom - top;
@@ -181,12 +179,13 @@ export async function loadingPage(view) {
 
     const labels = svg('g', { class: 'tape-labels' });
     for (const [s, text] of [[TAPE_S, '15 мин назад'], [600, '10 мин назад'], [300, '5 мин назад']]) {
+      if (w < 400 && s !== TAPE_S) continue;
       labels.append(svg('text', { x: x(now - s) + (s === TAPE_S ? 2 : 0), y: 98,
         'text-anchor': s === TAPE_S ? 'start' : 'middle' }, document.createTextNode(text)));
     }
     labels.append(svg('text', { x: w - 2, y: 98, 'text-anchor': 'end' },
       document.createTextNode('сейчас')));
-    labels.append(svg('text', { x: 4, y: top + 12, class: 'tape-scale' },
+    if (cycles.length) labels.append(svg('text', { x: 4, y: top + 12, class: 'tape-scale' },
       document.createTextNode(`до ${count(most)} строк за опрос`)));
 
     const pen = c.running ? svg('g', { class: 'tape-pen' },
@@ -203,13 +202,11 @@ export async function loadingPage(view) {
     if (!cycles.length) {
       tapeBox.append(el('p', { class: 'tape-empty' }, c.running
         ? 'Первый опрос историка ещё идёт'
-        : 'Копирование не идёт: за последние 15 минут опросов не было'));
+        : 'За последние 15 минут опросов не было'));
     }
     tapeCaption.textContent = cycles.length
-      ? 'Каждый штрих означает один опрос историка, а его высота показывает, сколько строк он ' +
-        `забрал. Наведите мышь на штрих, чтобы увидеть подробности.${errors
-        ? ` Красная пунктирная черта отмечает опрос с ошибкой, таких за 15 минут: ${count(errors)}.`
-        : ''}`
+      ? 'Штрих показывает число строк за опрос. Наведите курсор для подробностей.' +
+        (errors ? ' Ошибки за 15 минут — ' + count(errors) + ' (красный пунктир).' : '')
       : '';
   }
 
@@ -227,13 +224,16 @@ export async function loadingPage(view) {
     }
     last = status;
     const c = status.copy;
-    const states = status.sources.map((s) => {
+    const states = status.sources.filter(s => s.id !== source).map((s) => {
       const [label, kind] = STATE[s.state] || STATE.stopped;
       const name = s.id === 'main' ? 'Основной' : s.id;
-      return el('li', { class: kind }, `${name} · ${label}`);
+      return el('li', {}, el('a', { class: 'signal ' + kind,
+        href: '#/loading?' + sourceQuery(s.id) }, name + ' · ' + label));
     });
-    clear(sourceStates).append(...states);
-    sourceStates.hidden = states.length < 2;
+    if (sourceStates.textContent !== states.map(s => s.textContent).join('')) {
+      clear(sourceStates).append(...states);
+    }
+    sourceStates.hidden = !states.length;
     const db = status.db;
     if (c.now) offset = c.now - Date.now() / 1000;
     const now = Date.now() / 1000 + offset;
@@ -257,7 +257,7 @@ export async function loadingPage(view) {
     const detail = db.source_details[source];
     f.tags.value.textContent = count(c.running ? c.tags : 0);
     f.tags.sub.textContent = `у источника всего ${count(detail?.tags_total || 0)}`;
-    f.behind.value.textContent = !c.running || c.behind_s === null ? '—'
+    f.behind.value.textContent = !c.running || c.behind_s == null ? '—'
       : c.behind_s < 1 ? 'нет' : ago(c.behind_s);
     f.behind.sub.textContent = detail?.synced_newest ? `скопировано до ${dateTime(detail.synced_newest)}` : '';
     f.last.value.textContent = c.last_sync_at ? `${ago(now - c.last_sync_at)} назад` : '—';
@@ -266,7 +266,7 @@ export async function loadingPage(view) {
     f.rows.value.textContent = count(db.rows);
     f.rows.sub.textContent = `у выбранного источника ${count(detail?.rows || 0)}`;
     f.size.value.textContent = bytes(db.db_bytes);
-    f.size.sub.textContent = db.timescale ? 'TimescaleDB, старое сжимается' : 'PostgreSQL';
+    f.size.sub.textContent = db.timescale ? 'TimescaleDB' : 'PostgreSQL';
     if (db.history) {
       f.size.sub.textContent += ` · история ${bytes(db.history.table_bytes)} · индексы ` +
         `${bytes(db.history.index_bytes)} · устаревших строк ≈ ${count(db.history.dead_rows)}`;

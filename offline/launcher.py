@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -48,6 +50,7 @@ DEFAULTS = {
     "DB_PASSWORD": "historian", "GRAFANA_DB_PASSWORD": "grafana_reader",
     "GRAFANA_ADMIN_USER": "admin", "GRAFANA_ADMIN_PASSWORD": "admin",
     "GRAFANA_URL": "", "HISTORIAN_OLD_TLS": "0", "LOG_LEVEL": "INFO",
+    "H2G_MODE": "local", "GRAFANA_BIND_ADDRESS": "", "H2G_CALCULATIONS": "1",
 }
 
 
@@ -61,7 +64,11 @@ class Stop(Exception):
 def settings() -> dict[str, str]:
     env_file = ROOT / ".env"
     if not env_file.exists() and (ROOT / ".env.example").exists():
-        shutil.copyfile(ROOT / ".env.example", env_file)
+        template = (ROOT / ".env.example").read_text(encoding="utf-8-sig")
+        if not (PG_DATA / "PG_VERSION").exists():
+            for name in ("DB_PASSWORD", "GRAFANA_DB_PASSWORD", "GRAFANA_ADMIN_PASSWORD"):
+                template = re.sub(rf"^{name}=.*$", name+"="+secrets.token_urlsafe(32), template, flags=re.M)
+        env_file.write_text(template,encoding="utf-8")
     values = dict(DEFAULTS)
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8-sig").splitlines():
@@ -70,9 +77,25 @@ def settings() -> dict[str, str]:
                 key, value = line.split("=", 1)
                 values[key.strip()] = value.strip()
     for key in ("APP_PORT", "GRAFANA_PORT", "DB_PORT"):
-        if not values[key].isdigit():
+        if not values[key].isdigit() or not 1 <= int(values[key]) <= 65535:
             raise Stop(f"в файле .env {key} должен быть числом, а там {values[key]!r}")
+    if values["H2G_MODE"] not in ("local", "viewer"):
+        raise Stop("В .env укажите H2G_MODE=local или H2G_MODE=viewer.")
+    if values["H2G_MODE"] == "viewer":
+        if values["GRAFANA_ADMIN_PASSWORD"] == DEFAULTS["GRAFANA_ADMIN_PASSWORD"]:
+            raise Stop("Для сетевого доступа задайте собственный пароль Grafana и проверьте его входом.")
+        try:
+            address = ipaddress.IPv4Address(values["GRAFANA_BIND_ADDRESS"])
+            if address.is_loopback or address.is_unspecified or address.is_multicast:
+                raise ValueError
+        except ValueError as exc:
+            raise Stop("Для режима viewer укажите IPv4-адрес интерфейса ВМ в GRAFANA_BIND_ADDRESS.") from exc
+    values["H2G_GRAPHITE_TOKEN"] = secrets.token_urlsafe(32)
     return values
+
+
+def grafana_address(cfg: dict[str, str]) -> str:
+    return cfg["GRAFANA_BIND_ADDRESS"] if cfg["H2G_MODE"] == "viewer" else "127.0.0.1"
 
 
 def app_environment(cfg: dict[str, str]) -> None:
@@ -81,9 +104,14 @@ def app_environment(cfg: dict[str, str]) -> None:
         "DB_HOST": "127.0.0.1", "DB_PORT": cfg["DB_PORT"], "DB_NAME": DB_NAME,
         "DB_USER": DB_USER, "DB_PASSWORD": cfg["DB_PASSWORD"],
         "GRAFANA_DB_USER": READER, "GRAFANA_DB_PASSWORD": cfg["GRAFANA_DB_PASSWORD"],
-        "GRAFANA_PORT": cfg["GRAFANA_PORT"], "GRAFANA_URL": cfg["GRAFANA_URL"],
+        "GRAFANA_PORT": cfg["GRAFANA_PORT"],
+        "GRAFANA_URL": cfg["GRAFANA_URL"] or f"http://{grafana_address(cfg)}:{cfg['GRAFANA_PORT']}",
+        "H2G_GRAFANA_HOST": grafana_address(cfg),
+        "H2G_GRAPHITE_TOKEN": cfg["H2G_GRAPHITE_TOKEN"],
+        "H2G_LOG_DIR": str(DATA / "log"),
+        "H2G_CALCULATIONS": cfg["H2G_CALCULATIONS"],
         "SAVED_DASHBOARDS_DIR": str(SAVED_DASHBOARDS),
-        "WEB_HOST": "0.0.0.0", "WEB_PORT": cfg["APP_PORT"],
+        "WEB_HOST": "127.0.0.1", "WEB_PORT": cfg["APP_PORT"],
         "HISTORIAN_OLD_TLS": cfg["HISTORIAN_OLD_TLS"], "LOG_LEVEL": cfg["LOG_LEVEL"],
         "FREETDSCONF": str(ROOT / "docker" / "freetds.conf"),
     })
@@ -97,10 +125,10 @@ def version() -> str:
     return found.group(1) if found else "?"
 
 
-def port_busy(port: int) -> bool:
+def port_busy(port: int, address: str = "127.0.0.1") -> bool:
     with socket.socket() as s:
         s.settimeout(0.5)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+        return s.connect_ex((address, port)) == 0
 
 
 def tail(path: Path, lines: int = 15) -> str:
@@ -208,7 +236,7 @@ def create_database(cfg: dict[str, str]) -> None:
 # ---------------------------------------------------------------------------
 def start_grafana(cfg: dict[str, str]) -> subprocess.Popen | None:
     port = int(cfg["GRAFANA_PORT"])
-    if port_busy(port):
+    if port_busy(port, grafana_address(cfg)):
         print(f"  Grafana уже работает (порт {port} занят)")
         return None
     print(f"  Запускаю Grafana (порт {port})…")
@@ -221,11 +249,15 @@ def start_grafana(cfg: dict[str, str]) -> subprocess.Popen | None:
         "GF_PATHS_PLUGINS": str(GRAFANA_DATA / "plugins"),
         "GF_PATHS_PROVISIONING": str(ROOT / "grafana" / "provisioning"),
         "GF_SERVER_HTTP_PORT": str(port),
+        "GF_SERVER_HTTP_ADDR": grafana_address(cfg),
         "GF_SECURITY_ADMIN_USER": cfg["GRAFANA_ADMIN_USER"],
         "GF_SECURITY_ADMIN_PASSWORD": cfg["GRAFANA_ADMIN_PASSWORD"],
-        "GF_AUTH_ANONYMOUS_ENABLED": "true",
+        "GF_AUTH_ANONYMOUS_ENABLED": "false",
         "GF_AUTH_ANONYMOUS_ORG_ROLE": "Viewer",
         "GF_USERS_ALLOW_SIGN_UP": "false",
+        "GF_USERS_VIEWERS_CAN_EDIT": "false",
+        "GF_USERS_AUTO_ASSIGN_ORG_ROLE": "Viewer",
+        "H2G_GRAPHITE_TOKEN": cfg["H2G_GRAPHITE_TOKEN"],
         "GF_ANALYTICS_REPORTING_ENABLED": "false",
         "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false",
@@ -290,26 +322,33 @@ def start(open_browser: bool = True) -> None:
         raise Stop(f"порт {app_port} уже занят: приложение, вероятно, уже запущено в другом "
                    "окне. Откройте http://localhost:" + str(app_port) + " или поменяйте "
                    "APP_PORT в .env")
-    started_pg = start_postgres(cfg)
-    create_database(cfg)
-    grafana = start_grafana(cfg)
-    print(f"\n  Приложение:  http://localhost:{app_port}")
-    print(f"  Grafana:     http://localhost:{cfg['GRAFANA_PORT']}")
-    print("\n  Не закрывайте это окно, пока работаете. Остановить: Ctrl+C.\n")
-    app_environment(cfg)
-    if open_browser:
-        threading.Thread(target=open_browser_when_ready, args=(app_port,), daemon=True).start()
+    started_pg = False
+    grafana = None
     try:
+        started_pg = start_postgres(cfg)
+        create_database(cfg)
+        grafana = start_grafana(cfg)
+        print("  Учётная запись приложения создаётся через admin.bat. Начальный пароль Grafana указан в .env.")
+        print(f"\n  Приложение:  http://127.0.0.1:{app_port}")
+        print(f"  Grafana:     http://{grafana_address(cfg)}:{cfg['GRAFANA_PORT']}")
+        print("\n  Не закрывайте это окно, пока работаете. Остановить: Ctrl+C.\n")
+        app_environment(cfg)
+        if open_browser:
+            threading.Thread(target=open_browser_when_ready, args=(app_port,), daemon=True).start()
         from app.__main__ import main as run_app
         run_app()
     except KeyboardInterrupt:
         pass
     finally:
         print("\nОстанавливаю…")
-        if grafana is not None:
-            stop_grafana()
-        if started_pg:
-            stop_postgres()
+        try:
+            if grafana is not None:
+                grafana.terminate()
+                grafana.wait(timeout=15)
+                GRAFANA_PID.unlink(missing_ok=True)
+        finally:
+            if started_pg:
+                stop_postgres()
 
 
 def stop() -> None:
@@ -335,15 +374,33 @@ def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else "start"
     try:
         if command == "start":
-            start(open_browser="--no-browser" not in sys.argv)
+            from maintenance import install_lock
+            with install_lock(ROOT):
+                start(open_browser="--no-browser" not in sys.argv)
+        elif command == "admin":
+            from maintenance import install_lock
+            with install_lock(ROOT):
+                cfg = settings()
+                app_environment(cfg)
+                started = start_postgres(cfg)
+                try:
+                    create_database(cfg)
+                    from app.admin import main as configure
+                    return configure("--reset" in sys.argv[2:])
+                finally:
+                    if started:
+                        stop_postgres()
         elif command == "stop":
             stop()
         elif command == "check":
             return check(sys.argv[2:])
+        elif command in ("backup", "restore", "update", "diagnostics"):
+            from maintenance import main as maintenance
+            return maintenance([command, *sys.argv[2:], "--root", str(ROOT)])
         else:
             print(__doc__)
             return 2
-    except Stop as exc:
+    except (Stop, RuntimeError) as exc:
         print(f"\nОШИБКА: {exc}")
         return 1
     return 0

@@ -23,6 +23,7 @@ from . import scripts
 
 TAGS = "Теги"
 SCRIPTS = "Скрипты"
+CALCULATIONS = "Расчёты"
 DATASOURCE = {"type": "graphite", "uid": "historian-app"}
 MAX_SERIES = 40                # рядов в ответе на один запрос
 CACHE_SECONDS = 30.0           # скрипт за то же окно пересчитывается не чаще
@@ -59,7 +60,7 @@ def script_nodes(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def tag_path(name: str) -> str:
-    """Точки в имени тега становятся папками: Line1.Mixer.Temp → Line1 / Mixer / Temp."""
+    """Точки в имени тега становятся папками: GroupA.B.C → GroupA / B / C."""
     return ".".join(node(part) for part in name.split("."))
 
 
@@ -118,6 +119,14 @@ async def _catalog(db) -> dict[str, dict[str, Any]]:
         out.setdefault(path, {"tag": tag})
     for name, item in script_nodes(await db.list_scripts()).items():
         out[f"{SCRIPTS}.{name}"] = {"script": item}
+    async with db.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT c.calculation_id, c.name, v.options->>'unit' AS unit
+            FROM calculation c JOIN calculation_version v USING(calculation_id,version)
+            WHERE c.enabled
+        """)
+    for row in rows:
+        out[f"{CALCULATIONS}.id_{row['calculation_id']}"] = {"calculation": row}
     return out
 
 
@@ -130,14 +139,18 @@ async def find(db, query: str) -> list[dict[str, Any]]:
         if level == 1 and _glob(parts[0]).match(root):
             seen[(root, True)] = {"text": root, "id": root, "expandable": 1, "leaf": 0,
                                   "allowChildren": 1}
-    for path in await _catalog(db):
+    for path, entry in (await _catalog(db)).items():
         words = path.split(".")
         if len(words) < level or not _match(parts, ".".join(words[:level])):
             continue
         leaf = len(words) == level
         key = (words[level - 1], not leaf)
         if key not in seen:
-            seen[key] = {"text": words[level - 1], "id": ".".join(words[:level]),
+            label = words[level - 1]
+            if leaf and "calculation" in entry:
+                # Graphite-редактор может использовать текст пункта для самого запроса.
+                label += "_" + node(entry["calculation"]["name"])
+            seen[key] = {"text": label, "id": ".".join(words[:level]),
                          "expandable": 0 if leaf else 1, "leaf": 1 if leaf else 0,
                          "allowChildren": 0 if leaf else 1}
     return sorted(seen.values(), key=lambda x: (x["leaf"], x["text"].lower()))
@@ -218,7 +231,7 @@ async def render(db, targets: list[str], start: str | None, until: str | None,
         if "(" in text:
             raise GrafanaError("функции Graphite здесь не работают: выберите тег или скрипт из "
                                "списка, а расчёт напишите на странице «Скрипты» приложения")
-        parts = _split(text)
+        parts = _split(re.sub(r"^(Расчёты\.id_\d+)_[-\w]+$", r"\1", text))
         for path, entry in catalog.items():
             if _match(parts, path):
                 picked.append((entry, suffix))
@@ -235,6 +248,21 @@ async def render(db, targets: list[str], start: str | None, until: str | None,
             column = 4 if tag["datatype"] == "bool" else 1
             out.append({"target": tag["name"] + suffix, "unit": tag["unit"] or None, "datapoints": [
                 [p[column], p[0]] for p in values[tag["tag_id"]]["points"]]})
+            continue
+        if "calculation" in entry:
+            row = entry["calculation"]
+            async with db.acquire() as conn:
+                data = await conn.fetch("""
+                    WITH points AS (
+                        SELECT j.ends_at, x.value, ntile($4) OVER (ORDER BY j.ends_at, j.starts_at) AS bucket
+                        FROM calculation_job j JOIN calculation c USING(calculation_id,version)
+                        LEFT JOIN h2g_calculated_values x USING(calculation_id,version,starts_at,ends_at)
+                        WHERE c.calculation_id=$1 AND j.ends_at>$2 AND j.ends_at<=$3
+                    )
+                    SELECT DISTINCT ON(bucket) ends_at,value FROM points ORDER BY bucket, ends_at DESC
+                """, row["calculation_id"], t0, t1, points)
+            out.append({"target": row["name"] + suffix, "unit": row["unit"],
+                        "datapoints": [[p["value"], p["ends_at"].timestamp()] for p in data]})
             continue
         item = entry["script"]
         result = await _run_script(db, item, t0, t1, points, rolling=rolling)
@@ -322,6 +350,8 @@ async def build_dashboard(db, title: str, panels: list[dict[str, Any]],
     for path, entry in (await _catalog(db)).items():
         if "tag" in entry:
             catalog.setdefault(f"t:{entry['tag']['tag_id']}", path)
+        elif "calculation" in entry:
+            catalog[f"c:{entry['calculation']['calculation_id']}"] = path
         else:
             catalog[f"s:{entry['script']['script_id']}"] = path
     built = []
@@ -366,6 +396,9 @@ def save_dashboard(folder: Path, dashboard: dict[str, Any]) -> bool:
     folder.mkdir(parents=True, exist_ok=True)
     file = folder / f"{dashboard['uid']}.json"
     existed = file.exists()
+    if any(d["uid"] != dashboard["uid"] and d["title"].casefold() == dashboard["title"].casefold()
+           for d in saved_dashboards(folder)):
+        raise GrafanaError("это название уже занято в разделе «Панели»")
     if not existed and len(list(folder.glob("h2g-*.json"))) >= MAX_DASHBOARDS:
         raise GrafanaError(f"сохранено уже {MAX_DASHBOARDS} дашбордов, удалите ненужные")
     # Сначала во временный файл: Grafana следит за папкой и не должна увидеть половину

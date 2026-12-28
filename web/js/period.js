@@ -1,7 +1,50 @@
 // Переключатель периода, общий для «Графиков» и «Скриптов»: готовые периоды и «свой»
 // с полями «с … по». Сам период хранит страница, здесь только разметка и ввод.
 
-import { RANGES, clear, el, keepFocus, recall, remember } from './core.js';
+import { RANGES, clear, el, get as request, keepFocus, recall, remember } from './core.js';
+
+function calendarPicker(apply) {
+  const choice = el('select', { 'aria-label': 'Выбор календаря' });
+  const n = el('input', { type: 'number', min: 1, max: 366, value: 2, hidden: true,
+    'aria-label': 'Количество смен', style: 'width:80px' });
+  const kind = el('select', { 'aria-label': 'Период календаря',
+    onchange: () => { n.hidden = kind.value !== 'last'; } },
+  [['current', 'Текущая смена'], ['previous', 'Предыдущая смена'], ['last', 'Последние N завершённых смен'],
+    ['day', 'Текущие сутки'], ['previous_day', 'Предыдущие сутки'], ['week', 'Текущая неделя'],
+    ['previous_week', 'Предыдущая неделя'], ['month', 'Текущий месяц']]
+    .map(([value, name]) => el('option', { value }, name)));
+  const note = el('span', { role: 'alert' });
+  const submit = el('button', { type: 'button', class: 'small', onclick: async () => {
+    submit.disabled = true;
+    try {
+      if (!n.hidden && !n.reportValidity()) return;
+      const data = await request('/v2/calendars/' + choice.value + '/period?' +
+        new URLSearchParams({ kind: kind.value, count: n.hidden ? 1 : n.value }));
+      apply(Date.parse(data.from) / 1000, Date.parse(data.to) / 1000);
+      panel.open = false;
+      note.textContent = '';
+    } catch (e) { note.textContent = e.message; }
+    finally { submit.disabled = false; }
+  } }, 'Выбрать период');
+  const panel = el('details', { class: 'period-calendar' }, el('summary', {}, 'По календарю'),
+    el('div', { class: 'row' }, choice, kind, n, submit),
+    el('small', { class: 'muted' }, 'Границы фиксируются при выборе. Поля времени используют часовой пояс браузера.'), note);
+  panel.ontoggle = async () => {
+    if (!panel.open) return;
+    submit.disabled = true;
+    try {
+      const data = await request('/v2/calendars');
+      const available = data.items.filter((x) => !x.archived);
+      const old = choice.value;
+      clear(choice).append(...available.map((x) => el('option', { value: x.calendar_id }, x.name)));
+      if (available.some((x) => String(x.calendar_id) === old)) choice.value = old;
+      submit.disabled = !available.length;
+      clear(note);
+      if (!available.length) note.append(el('a', { href: '#/calendar' }, 'Создайте календарь смен'));
+    } catch (e) { note.textContent = e.message; }
+  };
+  return panel;
+}
 
 const SESSION = 'historian2grafana.period';
 
@@ -88,5 +131,6 @@ export function periodPicker({ get, onPreset, onCustom, tail = null }) {
     from.removeAttribute('aria-invalid');
   }
 
-  return { segs, box, draw, reset() { editing = false; } };
+  const calendar = calendarPicker((a, b) => { editing = false; onCustom(a, b); });
+  return { segs, box, draw, calendar, reset() { editing = false; } };
 }

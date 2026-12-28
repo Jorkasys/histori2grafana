@@ -11,9 +11,31 @@ __pycache__/
 # Образы и комплект для переноса без интернета
 *.tar
 dist/
+/data/
+/runtime/
+/backups/
+/updates/
+/.maintenance.lock
 
 # Временные файлы Word
 ~$*
 
 # Пакеты для сборки документации (docs/source)
 node_modules/
+
+# Локальные настройки, иллюстрации и документы
+.idea/
+.vscode/
+*.docx
+*.pptx
+*.bak
+*.dump
+*.sqlite*
+*.csv
+*.xlsx
+*.log
+.env.*
+!.env.example
+/web/help/img/
+/docs/img/*
+!/docs/img/overview.png

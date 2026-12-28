@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import sys
 from pathlib import Path
@@ -44,6 +45,20 @@ async def test_settings() -> Settings:
         await conn.execute(f"CREATE DATABASE {TEST_DB}")
     finally:
         await conn.close()
-    return Settings(db_host=admin["host"], db_port=admin["port"], db_name=TEST_DB,
+    return Settings(graphite_token="synthetic-monitor", db_host=admin["host"], db_port=admin["port"], db_name=TEST_DB,
                     db_user=admin["user"], db_password=admin["password"],
                     reader_user="h2g_test_reader", reader_password="reader-pass")
+
+
+@contextmanager
+def admin_client(app):
+    from fastapi.testclient import TestClient
+    from app.access import local_admin
+    with TestClient(app) as client:
+        if client.get("/api/auth/me").json()["setup"]:
+            client.portal.call(local_admin, app.state.db, "testadmin", "test-password-xyz")
+        client.headers.update({"X-H2G-Request":"1","X-H2G-Graphite":"synthetic-monitor"})
+        response = client.post("/api/auth/login",json={"login":"testadmin","password":"test-password-xyz"})
+        assert response.is_success, response.text
+        client.headers["X-H2G-CSRF"] = client.get("/api/auth/me").json()["user"]["csrf"]
+        yield client

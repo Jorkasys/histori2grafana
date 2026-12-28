@@ -18,7 +18,7 @@ export async function dashboardDialog(layout) {
   const root = document.getElementById('modal-root');
   const opener = document.activeElement;
   const input = el('input', { id: 'board-name', maxlength: '100', list: 'board-names',
-    placeholder: 'Например: смеситель, смена' });
+    placeholder: 'Например: группа A, обзор' });
   const names = el('datalist', { id: 'board-names' });
   const problem = el('p', { class: 'period-error', role: 'alert', hidden: true });
   const cancel = el('button', { type: 'button', onclick: () => close() }, 'Отмена');

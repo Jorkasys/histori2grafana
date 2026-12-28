@@ -50,6 +50,7 @@ services:
       DB_NAME: historian
       DB_USER: historian
       DB_PASSWORD: ${DB_PASSWORD:-historian}
+      H2G_GRAPHITE_TOKEN: ${H2G_GRAPHITE_TOKEN:?Set H2G_GRAPHITE_TOKEN in .env}
       GRAFANA_DB_USER: grafana_reader
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana_reader}
       GRAFANA_PORT: ${GRAFANA_PORT:-3000}
@@ -59,14 +60,14 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       TZ: ${TZ:-Europe/Moscow}
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
     # Дашборды, сохранённые со страницы «Графики»: приложение пишет, Grafana читает
     volumes:
       - saved-dashboards:/dashboards
     # Свои записи имён для серверов, которые не находятся из контейнера
     # (раскомментируйте и впишите адрес, подробнее в docs/INSTALL.md, «Неполадки»):
     # extra_hosts:
-    #   - "HISTSRV01:10.20.30.40"
+    #   - "archive.example.invalid:192.0.2.10"
     logging:
       driver: json-file
       options:
@@ -86,8 +87,9 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      # Смотреть графики можно без входа, а менять дашборды только после входа admin
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Viewer
+      GF_USERS_VIEWERS_CAN_EDIT: "false"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
@@ -98,13 +100,14 @@ services:
       # Для файлов в grafana/provisioning
       DB_ADDRESS: db:5432
       DB_NAME: historian
+      H2G_GRAPHITE_TOKEN: ${H2G_GRAPHITE_TOKEN:?Set H2G_GRAPHITE_TOKEN in .env}
       GRAFANA_DB_USER: grafana_reader
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana_reader}
       DASHBOARDS_DIR: /etc/grafana/dashboards
       SAVED_DASHBOARDS_DIR: /etc/grafana/saved-dashboards
       APP_URL: http://app:8000
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro

@@ -14,7 +14,7 @@ export const HEIGHTS = { low: 170, normal: 260, high: 420 };
 const DRAWS = [['steps', 'ступени'], ['line', 'линия'], ['points', 'точки']];
 const WIDTHS = [[1, 'тонкая'], [1.6, 'обычная'], [2.6, 'толстая']];
 const LOOKS = 'looks';
-const FONT = '12px Bahnschrift, "Segoe UI", Arial, sans-serif';
+const FONT = '12px "Segoe UI", Arial, sans-serif';
 
 // Подписи оси времени по-русски, 24 часа: на коротких периодах с секундами,
 // на длинных с датой
@@ -158,7 +158,7 @@ export class Trend {
     this.scaleKeys = [];
 
     this.title = el('button', { class: 'trend-title', type: 'button',
-      title: 'Теги из списка слева будут ложиться на этот график',
+      title: 'Сделать график активным для выбора тегов',
       onclick: () => this.opts.onActivate && this.opts.onActivate() }, opts.title || '');
     this.spin = el('span', { class: 'spinner', hidden: true, role: 'status',
       'aria-label': 'Загружаю значения' });

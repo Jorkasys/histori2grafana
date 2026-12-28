@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import admin_client
 
 from app.db import Database
 from app.historian import Tag
@@ -34,12 +34,12 @@ def test_calendar_weeks_use_monday_and_local_midnight():
     next_week = ts('2026-11-09T00:00:00+03:00')
     end = ts('2026-11-10T00:00:00+03:00')
     data = Series([start, monday, monday + 900, next_week, end], [1, 2, None, 3, 100], end,
-                  events=True, unit='кг')
+                  events=True, unit='ед.')
     result = Program('show(aggregate(samples("W"), "week", "sum", tz="Europe/Moscow"), "w")'
                      ).execute({'W': data}, (start, end))
     series = outputs(result)['w']
     assert series.t == [start, monday, next_week]
-    assert series.v == [1, 2, 3] and series.unit == 'кг'
+    assert series.v == [1, 2, 3] and series.unit == 'ед.'
 
 
 def test_calendar_mean_uses_actual_duration_across_dst():
@@ -77,39 +77,39 @@ def wave(n: int = 361, step: float = 10.0) -> Series:
     v = [50 + 10 * math.sin(2 * math.pi * i * step / 600) for i in range(n)]
     for i in (60, 200, 300):
         v[i] = 95.0
-    return Series(t, v, t[-1], unit="°C", source="Line1_Temp")
+    return Series(t, v, t[-1], unit="°C", source="GroupA_A")
 
 
-def test_box_weight_accumulation_and_period_metrics():
-    s = Series([T0, T0 + 10, T0 + 20, T0 + 30], [28.4, 27.7, 28.5, 28.0],
-               T0 + 60, unit="кг")
-    res = run('d = samples("W") - 28\n'
+def test_signal_accumulation_and_period_metrics():
+    s = Series([T0, T0 + 10, T0 + 20, T0 + 30], [50.4, 49.7, 50.5, 50.0],
+               T0 + 60, unit="ед.")
+    res = run('d = samples("W") - 50\n'
               'show(cum_sum(d), "баланс")\n'
-              'show(cumsum(clip(d, low=0)), "перевес")\n'
-              'show(cum_sum(clip(-d, low=0)), "недовес")\n'
-              'stat(sum(d), "Итого", "кг")', W=s)
+              'show(cumsum(clip(d, low=0)), "избыток")\n'
+              'show(cum_sum(clip(-d, low=0)), "дефицит")\n'
+              'stat(sum(d), "Итого", "ед.")', W=s)
     out = outputs(res)
     assert out["баланс"].v == pytest.approx([0.4, 0.1, 0.6, 0.6])
-    assert out["перевес"].v == pytest.approx([0.4, 0.4, 0.9, 0.9])
-    assert out["недовес"].v == pytest.approx([0, 0.3, 0.3, 0.3])
-    assert not out["баланс"].events and out["баланс"].unit == "кг"
+    assert out["избыток"].v == pytest.approx([0.4, 0.4, 0.9, 0.9])
+    assert out["дефицит"].v == pytest.approx([0, 0.3, 0.3, 0.3])
+    assert not out["баланс"].events and out["баланс"].unit == "ед."
     assert out["баланс"].source is None
-    assert res["metrics"][0] == {"name": "Итого", "value": pytest.approx(0.6), "unit": "кг"}
+    assert res["metrics"][0] == {"name": "Итого", "value": pytest.approx(0.6), "unit": "ед."}
 
 
-def test_samples_excludes_seed_but_keeps_equal_successive_weights():
-    s = Series([T0, T0 + 10, T0 + 20], [28.5, 28.2, 28.2], T0 + 30, seed=True)
-    res = run('w = samples("W")\nshow(w, "записи")\nstat(count(w))\nstat(sum(w - 28))', W=s)
+def test_samples_excludes_seed_but_keeps_equal_successive_observations():
+    s = Series([T0, T0 + 10, T0 + 20], [50.5, 50.2, 50.2], T0 + 30, seed=True)
+    res = run('w = samples("W")\nshow(w, "записи")\nstat(count(w))\nstat(sum(w - 50))', W=s)
     assert outputs(res)["записи"].t == [T0 + 10, T0 + 20]
     assert outputs(res)["записи"].events
     assert [m["value"] for m in res["metrics"]] == pytest.approx([2, 0.4])
 
 
-def test_weight_at_completion_counts_each_box_once():
-    weight = Series([T0 + i for i in range(6)], [0, 28.3, 28.3, 0, 27.8, 27.8], T0 + 6)
+def test_sample_on_rising_edge_counts_each_event_once():
+    signal = Series([T0 + i for i in range(6)], [0, 50.3, 50.3, 0, 49.8, 49.8], T0 + 6)
     ready = Series([T0, T0 + 2, T0 + 3, T0 + 5], [0, 1, 0, 1], T0 + 6)
     res = run('w = where(tag("W"), crossings(tag("R"), 0.5, "up"))\n'
-              'show(cum_sum(w - 28), "баланс")\nstat(count(w))', W=weight, R=ready)
+              'show(cum_sum(w - 50), "баланс")\nstat(count(w))', W=signal, R=ready)
     assert outputs(res)["баланс"].v == pytest.approx([0.3, 0.1])
     assert res["metrics"][0]["value"] == 2
 
@@ -133,11 +133,11 @@ def test_cumulative_gaps_empty_and_precision():
 async def test_accumulation_uses_raw_records_before_chart_thinning():
     class DB:
         async def raw_values(self, names, start, end, limit):
-            return {"W": {"name": "W", "unit": "кг", "datatype": "float64",
-                          "t": [T0 + i / 10 for i in range(10_000)], "v": [28.1] * 10_000,
+            return {"W": {"name": "W", "unit": "ед.", "datatype": "float64",
+                          "t": [T0 + i / 10 for i in range(10_000)], "v": [50.1] * 10_000,
                           "end": end.timestamp(), "too_many": False}}
 
-    code = 'd = samples("W") - 28\nshow(cum_sum(d))\nstat(sum(d))'
+    code = 'd = samples("W") - 50\nshow(cum_sum(d))\nstat(sum(d))'
     start = datetime.fromtimestamp(T0, timezone.utc)
     result = await run_script(DB(), code, start, start + timedelta(hours=1), points=10)
     assert len(result["outputs"][0]["v"]) < 100
@@ -146,13 +146,13 @@ async def test_accumulation_uses_raw_records_before_chart_thinning():
 
 
 def test_clip_fill_and_numeric_results():
-    s = Series([T0 + i for i in range(4)], [-2, None, 1, 4], unit="кг", events=True)
+    s = Series([T0 + i for i in range(4)], [-2, None, 1, 4], unit="ед.", events=True)
     res = run('show(fill(clip(tag("S"), 0, 2), 0), "c")\n'
-              'show(0, "Ноль")\nstat(last(tag("Empty")), "Нет", "кг")\n'
+              'show(0, "Ноль")\nstat(last(tag("Empty")), "Нет", "ед.")\n'
               'max(tag("S"))\nprint("только текст", 42)\nstat(clip(-5, low=0))',
               S=s, Empty=Series([], []))
     assert outputs(res)["c"].v == [0, 0, 1, 2]
-    assert outputs(res)["c"].events and outputs(res)["c"].unit == "кг"
+    assert outputs(res)["c"].events and outputs(res)["c"].unit == "ед."
     assert [m["value"] for m in res["metrics"]] == [0, None, 4, 0]
     assert res["text"] == ["Ноль = 0", "max(tag(\"S\")) = 4", "только текст 42"]
 
@@ -182,35 +182,35 @@ def test_samples_api_respects_real_period_boundaries(test_settings):
         db = Database(test_settings)
         await db.connect()
         try:
-            await db.upsert_tags([Tag("Weight", "Вес", "кг", "float64")])
+            await db.upsert_tags([Tag("Signal_A", "Сигнал", "ед.", "float64")])
             _, tags = await db.list_tags()
             tag_id = tags[0]["tag_id"]
             await db.write_window([tag_id], start - timedelta(seconds=2),
                                   start + timedelta(seconds=40), [
-                (start - timedelta(seconds=1), tag_id, 28.5, None, 0),
-                (start + timedelta(seconds=10), tag_id, 28.2, None, 0),
-                (start + timedelta(seconds=20), tag_id, 28.2, None, 0),
-                (start + timedelta(seconds=30), tag_id, 29.0, None, 1),
+                (start - timedelta(seconds=1), tag_id, 50.5, None, 0),
+                (start + timedelta(seconds=10), tag_id, 50.2, None, 0),
+                (start + timedelta(seconds=20), tag_id, 50.2, None, 0),
+                (start + timedelta(seconds=30), tag_id, 51.0, None, 1),
             ])
         finally:
             await db.close()
 
     asyncio.run(prepare())
-    with TestClient(create_app(test_settings)) as client:
+    with admin_client(create_app(test_settings)) as client:
         period = {"from": start.isoformat(), "to": (start + timedelta(seconds=40)).isoformat()}
-        code = 'w = samples("Weight")\nshow(w, "записи")\nshow(cum_sum(w - 28), "баланс")\nstat(sum(w - 28), "Итого", "кг")'
+        code = 'w = samples("Signal_A")\nshow(w, "записи")\nshow(cum_sum(w - 50), "баланс")\nstat(sum(w - 50), "Итого", "ед.")'
         result = client.post("/api/scripts/run", json={**period, "code": code})
         assert result.status_code == 200
         result = result.json()
-        assert result["outputs"][0]["v"] == [28.2, 28.2, None]
-        assert result["metrics"] == [{"name": "Итого", "value": pytest.approx(0.4), "unit": "кг"}]
+        assert result["outputs"][0]["v"] == [50.2, 50.2, None]
+        assert result["metrics"] == [{"name": "Итого", "value": pytest.approx(0.4), "unit": "ед."}]
         # Реальная запись точно на начале окна включается, перенос из прошлого исключается.
         period["from"] = (start + timedelta(seconds=10)).isoformat()
         result = client.post("/api/scripts/run", json={**period, "code": code}).json()
-        assert result["outputs"][0]["v"] == [28.2, 28.2, None]
+        assert result["outputs"][0]["v"] == [50.2, 50.2, None]
         period["from"] = (start + timedelta(seconds=11)).isoformat()
         result = client.post("/api/scripts/run", json={**period, "code": code}).json()
-        assert result["outputs"][0]["v"] == [28.2, None]
+        assert result["outputs"][0]["v"] == [50.2, None]
         assert result["metrics"][0]["value"] == pytest.approx(0.2)
 
 
@@ -225,7 +225,7 @@ def test_peaks_threshold_and_distance():
     spikes = out["выбросы"]
     assert spikes.events and spikes.v == [95.0, 95.0, 95.0]
     assert spikes.t == [T0 + 600, T0 + 2000, T0 + 3000]
-    assert spikes.source == "Line1_Temp" and spikes.unit == "°C"    # на шкале исходного тега
+    assert spikes.source == "GroupA_A" and spikes.unit == "°C"    # на шкале исходного тега
     assert len(out["все"].t) >= 6
     rare = out["редкие"].t
     assert all(b - a >= 1200 for a, b in zip(rare, rare[1:]))
@@ -339,11 +339,11 @@ def test_fit_and_corr_find_linear_relation():
     res = run('y = tag("Y")\na = tag("A")\nb = tag("B")\n'
               'm = fit(y, a, b)\nshow(m, "модель")\n'
               'c = corr(y, a)\nprint(round(corr(a, a * 2 + 1), 3))',
-              Y=Series(t, y, t[-1], unit="кг"), A=Series(t, x1, t[-1]), B=Series(t, x2, t[-1]))
+              Y=Series(t, y, t[-1], unit="ед."), A=Series(t, x1, t[-1]), B=Series(t, x2, t[-1]))
     text = res["text"]
     assert text[0].startswith("Модель: y ≈ 2 + 3·a − 0,5·b; R² = 1")
     assert text[1] == "1"
-    assert outputs(res)["модель"].unit == "кг"
+    assert outputs(res)["модель"].unit == "ед."
 
 
 def test_quantile():
@@ -358,7 +358,7 @@ def test_quantile():
 def test_bare_lines_show_series_and_numbers():
     res = run('t = tag("T")\nt\nmax(t)\nmean(t) > 0\nshow(t)\nshow(t * 1)', T=wave())
     # Тег без изменений подписан своим именем, вычисленный ряд — выражением
-    assert [name for name, _ in res["outputs"]] == ["Line1_Temp", "Line1_Temp", "t * 1"]
+    assert [name for name, _ in res["outputs"]] == ["GroupA_A", "GroupA_A", "t * 1"]
     assert res["text"] == ["max(t) = 95", "mean(t) > 0 = да"]
 
 
@@ -390,7 +390,7 @@ def test_sandbox_and_errors(code, message):
     ('t = tag("T")\nshow(const(60,5))', "через точку"),
     ('t = tag("T")\nshow(peak(t))', "нет функции «peak» — может быть, peaks?"),
     ('T = tag("T")\nshow(t)', "Может быть, «T»? Большие и маленькие буквы различаются"),
-    ('show(Mixer1_Temp)', 'Если это имя тега — пишите tag("Mixer1_Temp")'),
+    ('show(Signal_A)', 'Если это имя тега — пишите tag("Signal_A")'),
     ('t = tag(«T»)', "кавычки пишутся прямые"),
     ('t = tag("T")\nshow(t – 1)', "вместо минуса стоит тире"),
     ('t = tag("T")\nshow(smooth(t, 5m))', "интервал пишется в кавычках"),
@@ -434,17 +434,17 @@ async def fill(settings, now: datetime) -> None:
     db = Database(settings)
     await db.connect(wait_s=5)
     try:
-        ids = await db.upsert_tags([Tag("Line1_Temp", "температура", "°C"),
-                                    Tag("Line1_Run", "в работе", None, "bool"),
-                                    Tag("Line1_Recipe", "рецепт", None, "string")])
+        ids = await db.upsert_tags([Tag("GroupA_A", "сигнал А", "°C"),
+                                    Tag("GroupA_D", "признак", None, "bool"),
+                                    Tag("GroupA_E", "категория", None, "string")])
         start = now - timedelta(hours=1)
         records = []
         for i in range(361):
             ts = start + timedelta(seconds=10 * i)
             temp = 95.0 if i in (100, 250) else 50 + 10 * math.sin(i / 20)
-            records.append((ts, ids["Line1_Temp"], temp, None, 0))
-            records.append((ts, ids["Line1_Run"], float(i // 60 % 2), None, 0))
-        records.append((start + timedelta(seconds=5), ids["Line1_Recipe"], None, "DARK", 0))
+            records.append((ts, ids["GroupA_A"], temp, None, 0))
+            records.append((ts, ids["GroupA_D"], float(i // 60 % 2), None, 0))
+        records.append((start + timedelta(seconds=5), ids["GroupA_E"], None, "MODE_A", 0))
         await db.write_window(list(ids.values()), start - timedelta(seconds=1), now, records)
     finally:
         await db.close()
@@ -458,11 +458,11 @@ def test_scripts_api(test_settings):
     app = create_app(test_settings)
     period = {"from": (now - timedelta(hours=1)).isoformat(), "to": now.isoformat(),
               "points": 200, "tz": -180}
-    with TestClient(app) as client:
+    with admin_client(app) as client:
         listing = client.get("/api/scripts").json()
         assert listing["items"] == [] and any(h["name"] == "peaks" for h in listing["help"])
 
-        code = 't = tag("line1_temp")\nshow(t)\nshow(peaks(t, level=90), "пики")\nprint(max(t))'
+        code = 't = tag("groupa_a")\nshow(t)\nshow(peaks(t, level=90), "пики")\nprint(max(t))'
         created = client.post("/api/scripts", json={"name": "Пики", "code": code}).json()
         dup = client.post("/api/scripts", json={"name": "Пики", "code": ""})
         assert dup.status_code == 409
@@ -470,15 +470,15 @@ def test_scripts_api(test_settings):
         result = client.post(f"/api/scripts/{created['script_id']}/run", json=period).json()
         assert result["name"] == "Пики" and result["text"] == ["95"]
         line, peaks = result["outputs"]
-        assert line["kind"] == "line" and line["unit"] == "°C" and line["source"] == "Line1_Temp"
+        assert line["kind"] == "line" and line["unit"] == "°C" and line["source"] == "GroupA_A"
         assert peaks["kind"] == "events" and peaks["v"] == [95.0, 95.0]
 
-        bad = client.post("/api/scripts/run", json={**period, "code": 'x = tag("Line1_Recipe")'})
+        bad = client.post("/api/scripts/run", json={**period, "code": 'x = tag("GroupA_E")'})
         assert bad.status_code == 400 and "строковый" in bad.json()["detail"]
         missing = client.post("/api/scripts/run", json={**period, "code": 'tag("Nope")'})
         assert missing.status_code == 400 and "строка 1" in missing.json()["detail"]
         run_ = client.post("/api/scripts/run", json={
-            **period, "code": 'print(duration(tag("Line1_Run") == 1, "min"))'}).json()
+            **period, "code": 'print(duration(tag("GroupA_D") == 1, "min"))'}).json()
         assert run_["text"] == ["30"]
 
         renamed = client.put(f"/api/scripts/{created['script_id']}",
@@ -487,13 +487,13 @@ def test_scripts_api(test_settings):
         assert client.delete(f"/api/scripts/{created['script_id']}").json() == {"ok": True}
         assert client.delete(f"/api/scripts/{created['script_id']}").status_code == 404
 
-        temp = client.get("/api/tags", params={"q": "Line1"}).json()["items"]
+        temp = client.get("/api/tags", params={"q": "GroupA"}).json()["items"]
         ids = ",".join(str(t["tag_id"]) for t in temp)
         csv = client.get("/api/export", params={"ids": ids, "from": period["from"],
                                                 "to": period["to"], "tz": -180})
         lines = csv.content.decode("utf-8-sig").splitlines()
         assert lines[0] == "Время;Тег;Значение;Качество"
         assert len(lines) == 1 + 2 * 360 + 1
-        assert any(x.endswith(";Line1_Recipe;DARK;хорошее") for x in lines)
-        assert any(";Line1_Temp;95,0;хорошее" in x for x in lines)
+        assert any(x.endswith(";GroupA_E;MODE_A;хорошее") for x in lines)
+        assert any(";GroupA_A;95,0;хорошее" in x for x in lines)
         assert csv.headers["content-disposition"].startswith("attachment;")

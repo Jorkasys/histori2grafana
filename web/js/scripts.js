@@ -3,11 +3,12 @@
 
 import {
   arrowKeys, clear, confirmDialog, dateTime, debounce, del, el, fail, get, keepFocus, num,
-  post, put, recall, remember, saveCsv, toast,
+  shared, post, put, recall, remember, saveCsv, toast,
 } from './core.js';
 import { loadPeriod, periodPicker, savePeriod, spanOf } from './period.js';
 import { PENS, Trend, moveLooks } from './trend.js';
 import { metricCards } from './metrics.js';
+import { editorTools, revisionTools } from './editor.js';
 
 const STORE = 'scripts';
 const iso = (seconds) => new Date(seconds * 1000).toISOString();
@@ -15,20 +16,24 @@ const iso = (seconds) => new Date(seconds * 1000).toISOString();
 const BLANK = '# Новый скрипт. Например:\n# t = tag("имя тега")\n# show(peaks(t, level=80), "пики")\n';
 
 const EXAMPLES = [
+  { name: 'Итоги по сменам', calendar: true, code: (a, calendar) => `# Укажите календарь и проверьте паспорт сигнала.
+x = profiled(${JSON.stringify(a)})
+stat(coverage(x), "Покрытие", "%")
+show(aggregate_shift(x, "mean", calendar=${JSON.stringify(calendar)}), "Среднее за полные смены")
+` },
   { name: 'Среднее по дням и неделям', code: (a) => `t = tag("${a}")
 show(aggregate(t, "day", "time_mean", tz="Europe/Moscow"), "По суткам")
 show(aggregate(t, "week", "time_mean", tz="Europe/Moscow"), "По неделям")
 ` },
-  { name: 'Накопленный перевес коробок', code: (a) => `# Выберите тег веса. Одна запись должна соответствовать одной коробке.
-# Если вес опрашивается многократно, берите его по сигналу завершения взвешивания.
-weight = samples("${a}")
-d = weight - 28
-show(cum_sum(d), "Баланс отклонений, кг")
-show(cum_sum(clip(d, low=0)), "Накопленный перевес, кг")
-show(cum_sum(clip(-d, low=0)), "Накопленный недовес, кг")
-stat(sum(d), "Баланс за период", "кг")
-stat(sum(clip(d, low=0)), "Перевес за период", "кг")
-stat(sum(clip(-d, low=0)), "Недовес за период", "кг")
+  { name: 'Накопленные отклонения', code: (a) => `# Укажите опорное значение. В расчёт входит каждая запись.
+target = 50
+d = samples(${JSON.stringify(a)}) - target
+show(cum_sum(d), "Суммарное отклонение")
+show(cum_sum(clip(d, low=0)), "Выше цели")
+show(cum_sum(clip(-d, low=0)), "Ниже цели")
+stat(sum(d), "Итог за период")
+stat(sum(clip(d, low=0)), "Сумма превышений")
+stat(sum(clip(-d, low=0)), "Сумма снижений")
 ` },
   { name: 'Одно число за период', code: (a) => `# stat показывает число карточкой в приложении и отдаёт его в Grafana.
 # Замените mean(t) нужным расчётом. Для sum используйте отдельные события/записи.
@@ -82,6 +87,7 @@ show(fit(y, x), "модель")
 ];
 
 export async function scriptsPage(view) {
+  const sandbox = shared.user.role==='analyst';
   const saved = recall(STORE, {});
   let list = [];
   let help = [];
@@ -95,7 +101,7 @@ export async function scriptsPage(view) {
   const savedList = el('ul', { class: 'script-list' });
   const examples = el('ul', { class: 'script-list' });
   const nameInput = el('input', { id: 'script-name',
-    placeholder: 'Например: пики температуры смесителя' });
+    placeholder: 'Например, итог за период' });
   const btnSave = el('button', { type: 'button', onclick: () => save(),
     title: 'Сохранить скрипт (Ctrl+S)' }, 'Сохранить');
   const btnDelete = el('button', { class: 'danger', type: 'button', onclick: () => remove() },
@@ -110,7 +116,7 @@ export async function scriptsPage(view) {
   const code = el('textarea', { spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
     'aria-label': 'Текст скрипта', 'aria-describedby': 'code-keys' });
   const codeKeys = el('span', { class: 'muted', id: 'code-keys' }, 'Ctrl+Enter выполняет, ' +
-    'Ctrl+S сохраняет, Tab вставляет отступ. Выйти из редактора с клавиатуры: Esc, затем Tab.');
+    (sandbox?'':'Ctrl+S сохраняет, ')+'Tab вставляет отступ. Выйти из редактора с клавиатуры: Esc, затем Tab.');
   const btnRun = el('button', { class: 'primary', type: 'button', onclick: () => run() },
     'Выполнить');
   const runState = el('span', { class: 'muted', role: 'status' });
@@ -119,40 +125,47 @@ export async function scriptsPage(view) {
   const outputBox = el('div', {});
   const eventsBox = el('div', {});
   const reference = el('div', { class: 'reference' });
+  const editor = editorTools(code, () => help);
+  const revisions = revisionTools(() => current, code, (old) => run(old));
+  const duplicate = el('button', { type: 'button', class: 'small', onclick: () => {
+    current = { script_id: null };
+    nameInput.value += ' (копия)';
+    markDirty();
+    drawList();
+    nameInput.focus();
+  } }, 'Создать копию');
 
   view.append(
-    el('h1', {}, 'Скрипты'),
-    el('p', { class: 'lead' }, 'Скрипт берёт значения тегов из базы приложения за выбранный ' +
-      'период и отбирает нужное: пики, участки выше порога, разности и связи тегов. Данные в ' +
-      'базе и историк скрипт не меняет. Сохранённый скрипт можно положить на любой график. ' +
-      'Впервые пишете скрипт? Откройте ',
-    el('a', { href: 'help/scripts.html', target: '_blank', rel: 'noopener' },
-      'руководство для начинающих'), '.'),
+    el('div', { class: 'page-head' }, el('h1', {}, 'Скрипты'),
+      el('a', { href: 'help/scripts.html', target: '_blank', rel: 'noopener' }, 'Руководство по скриптам'),
+      el('button', { type: 'button', onclick: () => open(null) }, 'Новый скрипт')),
     el('div', { class: 'scripts-layout' },
       el('aside', {},
         el('p', { class: 'side-title' }, 'Сохранённые'),
         savedList,
-        el('button', { class: 'small', type: 'button', style: 'margin:-8px 0 22px',
-          onclick: () => open(null) }, 'Новый скрипт'),
         el('p', { class: 'side-title' }, 'Примеры'),
         examples),
       el('section', {},
         el('div', { class: 'toolbar', style: 'align-items:flex-end' },
           el('label', { class: 'name-field', for: 'script-name' },
-            el('span', { class: 'side-title' }, 'Название'), nameInput), btnSave, btnDelete),
+            el('span', { class: 'side-title' }, 'Название · для папки укажите Папка/Имя'), nameInput),
+          sandbox ? el('span',{class:'muted'},'Проверка формулы без сохранения') : [btnSave, duplicate, btnDelete]),
         el('div', { class: 'toolbar' },
           el('div', { class: 'suggest', style: 'flex:1;min-width:240px' }, tagSearch, suggest),
-          picker.segs, picker.box),
-        el('div', { class: 'editor' }, gutter, code),
-        el('div', { class: 'toolbar', style: 'margin-top:12px' }, btnRun, runState),
+          picker.segs, picker.calendar, picker.box),
+        el('div', { class: 'editor' }, gutter, editor.box),
+        editor.choices,
+        el('div', { class: 'toolbar', style: 'margin-top:12px' }, btnRun, editor.format,
+          el('span', { class: 'muted' }, 'Ctrl+Пробел — функции'), runState),
         el('p', { class: 'editor-keys' }, codeKeys),
+        revisions,
         // Ошибка сразу под кнопкой «Выполнить», а не за справкой
         errorBox,
         // Справка рядом с редактором, а не под результатами
         el('details', { class: 'card reference-box' },
           el('summary', {}, 'Справка: что можно писать в скрипте'),
           el('p', { class: 'hint' }, 'Язык похож на Python. Строка без присваивания показывает ' +
-            'результат: ряд — на графике, число — карточкой. stat(число, "подпись", "кг") ' +
+            'результат: ряд — на графике, число — карточкой. stat(число, "подпись", "ед.") ' +
             'задаёт единицу показателя для приложения и Grafana. Комментарии — после #. Дробные числа ' +
             'в скрипте пишутся через точку (60.5), а вывод показывает их по-русски, с запятой. ' +
             'Подробно, с примерами и разбором ошибок — в ',
@@ -164,6 +177,7 @@ export async function scriptsPage(view) {
 
   // --- редактор ----------------------------------------------------------------
   function drawGutter(errorLine = null) {
+    editor.render();
     const n = code.value.split('\n').length;
     clear(gutter);
     for (let i = 1; i <= n; i += 1) {
@@ -196,6 +210,7 @@ export async function scriptsPage(view) {
       e.preventDefault();
       code.setRangeText('    ', code.selectionStart, code.selectionEnd, 'end');
       markDirty();
+      drawGutter();
     }
     escaped = e.key === 'Escape';
   });
@@ -235,7 +250,7 @@ export async function scriptsPage(view) {
 
   function insertTag(name) {
     code.focus();
-    code.setRangeText(`tag("${name}")`, code.selectionStart, code.selectionEnd, 'end');
+    code.setRangeText(`tag(${JSON.stringify(name)})`, code.selectionStart, code.selectionEnd, 'end');
     tagSearch.value = '';
     suggest.hidden = true;
     markDirty();
@@ -294,12 +309,20 @@ export async function scriptsPage(view) {
   function drawList() {
     keepFocus(savedList, () => {
       clear(savedList);
+      const groups = new Map();
       for (const s of list) {
         const on = s.script_id === current.script_id;
-        savedList.append(el('li', {}, el('button', {
+        const path = s.name.indexOf('/');
+        const folder = path > 0 && path < s.name.length - 1 ? s.name.slice(0, path) : '';
+        if (folder && !groups.has(folder)) {
+          const contents = el('ul', { class: 'script-list' });
+          groups.set(folder, contents);
+          savedList.append(el('li', {}, el('details', { open: true }, el('summary', {}, folder), contents)));
+        }
+        (groups.get(folder) || savedList).append(el('li', {}, el('button', {
           type: 'button', class: on ? 'on' : '', dataset: { key: String(s.script_id) },
           'aria-current': on ? 'true' : null, onclick: () => open(s),
-        }, s.name)));
+        }, folder ? s.name.slice(path + 1) : s.name)));
       }
       if (!list.length) savedList.append(el('li', { class: 'muted', style: 'padding:7px 4px' },
         'Пока ни одного'));
@@ -310,6 +333,9 @@ export async function scriptsPage(view) {
         ex.name)));
     }
     btnDelete.hidden = !current.script_id;
+    duplicate.hidden = revisions.hidden = !current.script_id;
+    revisions.open = false;
+    editor.choices.hidden = true;
   }
 
   async function confirmLeave() {
@@ -341,6 +367,17 @@ export async function scriptsPage(view) {
       const flags = data.items.filter((t) => t.datatype === 'bool').map((t) => t.name);
       names.push(flags[0] || 'имя дискретного тега');
     } catch { /* останутся заглушки */ }
+    if (ex.calendar) {
+      try {
+        const { items } = await get('/v2/calendars');
+        const calendar = items.find((c) => !c.archived);
+        if (!calendar) {
+          fail(new Error('Сначала создайте календарь смен.'));
+          return;
+        }
+        names[1] = calendar.name;
+      } catch (e) { fail(e); return; }
+    }
     current = { script_id: null };
     nameInput.value = ex.name;
     code.value = ex.code(...names);
@@ -360,6 +397,7 @@ export async function scriptsPage(view) {
   }
 
   async function save() {
+    if (sandbox) return toast('Сохранять общие скрипты может инженер или администратор');
     const name = nameInput.value.trim();
     if (!name) {
       fail(new Error('Укажите название скрипта'));
@@ -408,15 +446,25 @@ export async function scriptsPage(view) {
     }
   }
 
-  async function run() {
+  async function run(previous = null) {
     const [from, to] = period();
     btnRun.disabled = true;
     clear(runState).append(el('span', { class: 'spinner' }), ' Выполняю…');
     clear(errorBox);
     drawGutter();
     try {
-      const result = await post('/scripts/run', { code: code.value, from: iso(from), to: iso(to),
+      const evaluate = (source) => post('/scripts/run', { code: source, from: iso(from), to: iso(to),
         points: 1200, tz: new Date().getTimezoneOffset() });
+      const result = await evaluate(code.value);
+      if (typeof previous === 'string') {
+        const old = await evaluate(previous);
+        for (const key of ['outputs', 'metrics']) {
+          result[key] = [result, old].flatMap((data, i) => data[key].map((x) =>
+            ({ ...x, name: (i ? 'Версия · ' : 'Редактор · ') + x.name })));
+        }
+        result.text = [...result.text, ...old.text.map((line) => 'Версия · ' + line)];
+        result.elapsed_ms += old.elapsed_ms;
+      }
       runState.textContent = `Готово за ${result.elapsed_ms.toLocaleString('ru-RU')} мс`;
       showResult(result, [from, to]);
     } catch (error) {

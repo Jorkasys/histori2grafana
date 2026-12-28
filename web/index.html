@@ -8,33 +8,47 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="vendor/uPlot.min.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="diagrams.css">
 </head>
-<body>
-  <header class="topbar">
-    <a class="brand" href="#/charts" title="Графики">
-      <svg viewBox="0 0 24 24" class="brand-mark" aria-hidden="true">
-        <path d="M2 15h3l2-7 3 11 3-14 3 10 2-4h4" fill="none" stroke="currentColor"
-              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      historian2grafana
-    </a>
-    <nav class="nav" id="nav">
-      <a href="#/connection" data-page="connection">Подключение</a>
-      <a href="#/loading" data-page="loading">Копирование</a>
-      <a href="#/charts" data-page="charts">Графики</a>
-      <a href="#/scripts" data-page="scripts">Скрипты</a>
-      <a href="#" id="grafana-link" class="external" target="_blank" rel="noopener" title="Открывается в новой вкладке">Grafana<svg viewBox="0 0 16 16" class="icon" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v4h-9v-9h4"/></svg></a>
-    </nav>
-    <button id="theme-toggle" class="small theme-toggle" type="button" aria-pressed="false">Тёмная тема</button>
-    <button class="status" id="status-pill" type="button" title="Открыть страницу «Копирование»">Проверяю состояние…</button>
-  </header>
-
-  <main class="content" id="view"></main>
-  <footer class="footer" id="footer"></footer>
-
+<body class="workspace locked">
+  <main id="entry">Загрузка…</main>
+  <a class="skip" href="#view">Перейти к содержимому</a>
+  <aside class="rail" id="rail" aria-label="Разделы приложения">
+    <div class="rail-head">
+      <a class="brand" href="#/overview" title="Открыть обзор">
+        <img src="favicon.svg" width="32" height="32" alt="">historian2grafana
+      </a>
+      <button id="close-menu" type="button" aria-label="Закрыть меню"></button>
+    </div>
+    <nav id="nav" aria-label="Основное меню"></nav>
+    <div class="rail-foot">
+      <a href="#/system" data-page="system">Система<span id="footer"></span></a>
+    </div>
+  </aside>
+  <div id="shade" hidden></div>
+  <div id="desk">
+    <header class="bar">
+      <button id="menu" type="button" aria-controls="rail" aria-label="Меню разделов"></button>
+      <button id="find" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k" aria-label="Поиск раздела">
+        <span>Найти раздел</span><kbd>Ctrl K</kbd>
+      </button>
+      <button class="status" id="status-pill" type="button" title="Открыть копирование">Проверка…</button>
+      <a id="profile" href="#/account" title="Профиль и выход"></a>
+      <button id="theme-toggle" type="button" aria-pressed="false" aria-label="Тёмная тема"></button>
+      <a id="grafana-link" target="_blank" rel="noopener" title="Открыть Grafana в новой вкладке">Grafana</a>
+    </header>
+    <main class="content" id="view" tabindex="-1"></main>
+  </div>
+  <dialog id="finder" aria-label="Быстрый переход">
+    <form method="dialog">
+      <input type="search" aria-label="Найти раздел" placeholder="Название раздела" autocomplete="off" autofocus>
+      <button type="button" aria-label="Закрыть поиск"></button>
+    </form>
+    <nav aria-label="Найденные разделы"></nav>
+  </dialog>
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
   <div id="modal-root"></div>
-
   <script src="vendor/uPlot.iife.min.js"></script>
   <script type="module" src="app.js"></script>
 </body>

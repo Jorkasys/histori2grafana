@@ -20,12 +20,12 @@ CREATE INDEX IF NOT EXISTS h_tag_ts ON History (TagName, DateTime);
 """
 
 TAGS = [
-    ("Line1_Temp", "Линия 1 — температура массы", 1, "°C", 0, 120),
-    ("Line1_Current", "Линия 1 — ток привода", 1, "A", 0, 400),
-    ("Line1_Route", "Линия 1 — направление выгрузки", 1, None,
+    ("GroupA_A", "Объект 1 — значение А", 1, "°C", 0, 120),
+    ("GroupA_B", "Объект 1 — значение Б", 1, "A", 0, 400),
+    ("GroupA_C", "Объект 1 — вариант", 1, None,
      None, None),
-    ("Line1_Run", "Линия 1 — в работе", 2, None, None, None),
-    ("Line1_Recipe", "Линия 1 — рецепт", 3, None, None, None),
+    ("GroupA_D", "Объект 1 — признак", 2, None, None, None),
+    ("GroupA_E", "Объект 1 — категория", 3, None, None, None),
     ("SysTimeSec", "Время историка", 1, None, None, None),
 ]
 
@@ -60,14 +60,14 @@ def add_history(db: sqlite3.Connection, start: datetime, end: datetime,
     i = 0
     while ts <= end:
         k = ts.timestamp()
-        rows.append(("Line1_Temp", stamp(ts), 45 + 5 * math.sin(k / 600), None, 0))
-        rows.append(("Line1_Current", stamp(ts), 120 + 30 * math.sin(k / 300), None, 0))
+        rows.append(("GroupA_A", stamp(ts), 45 + 5 * math.sin(k / 600), None, 0))
+        rows.append(("GroupA_B", stamp(ts), 120 + 30 * math.sin(k / 300), None, 0))
         rows.append(("SysTimeSec", stamp(ts), float(i), None, 0))
         if i % max(int(300 / step_s), 1) == 0:
             n = int(k // 300)
-            rows.append(("Line1_Route", stamp(ts), float(n % 3 + 1), None, 0))
-            rows.append(("Line1_Run", stamp(ts), float(n % 2), None, 0))
-            rows.append(("Line1_Recipe", stamp(ts), None, ["RECIPE_A", "RECIPE_B"][n % 2], 0))
+            rows.append(("GroupA_C", stamp(ts), float(n % 3 + 1), None, 0))
+            rows.append(("GroupA_D", stamp(ts), float(n % 2), None, 0))
+            rows.append(("GroupA_E", stamp(ts), None, ["CATEGORY_A", "CATEGORY_B"][n % 2], 0))
         ts += timedelta(seconds=step_s)
         i += 1
     db.executemany("INSERT INTO History VALUES (?, ?, ?, ?, ?)", rows)
