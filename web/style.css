@@ -1,64 +1,75 @@
 /* Общие стили приложения и автономной справки. */
-:root {
-  color-scheme: light;
-  --paper: #fff;
-  --ground: #eef3f7;
-  --ink: #172a3d;
-  --ink-2: #3b5064;
-  --ink-3: #566a7e;
-  --hold: #617185;
-  --rule: #d7e0e9;
-  --rule-strong: #bcc9d5;
-  --rule-soft: #e6ecf1;
-  --control: #8d9eae;
-  --grid: #dce5ec;
-  --grid-minor: #eff3f7;
-  --pen: #08688a;
-  --pen-dark: #064e69;
-  --pen-soft: #e2f2f7;
-  --pen-ring: #126e902b;
-  --ok: #137552;
-  --warn: #975408;
-  --bad: #b63229;
-  --panel: #f7f9fb;
-  --note: #edf4fa;
-  --note-bad: #fff1ef;
-  --note-ok: #eff9f4;
-  --note-warn: #fff7e8;
-  --pen-on: #fff;
-  --font: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
-  --code: "Cascadia Mono", Consolas, "Courier New", monospace;
-  --r: 0;
-}
+@import url("vendor/fonts/fonts.css");
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #1b2633;
-  --ground: #263443;
-  --ink: #e1ebf0;
-  --ink-2: #c3d0da;
-  --ink-3: #a4b4c1;
-  --hold: #a2b3bf;
-  --rule: #394954;
-  --rule-strong: #546572;
-  --rule-soft: #2d3c46;
-  --control: #7b8d9a;
-  --grid: #344953;
-  --grid-minor: #22333c;
-  --pen: #73cfed;
-  --pen-dark: #afe6fa;
-  --pen-soft: #253e51;
-  --pen-ring: rgba(138, 198, 250, .28);
-  --pen-on: #10202c;
-  --ok: #86d6a5;
-  --warn: #f2c27e;
-  --bad: #ffaaab;
-  --panel: #192431;
-  --note: #1c2932;
-  --note-bad: #38262b;
-  --note-ok: #1e302c;
-  --note-warn: #362e24;
+/* Цвета навигации и рабочих поверхностей. Образцы используют те же значения. */
+:root, [data-look=indigo] {
+  --night:#150738; --active:#3b2997; --base:#1a182a; --layer:#2a2937;
+  --accent:#bcb2ff; --day:#3b2997; --marker:#c4b8ff;
 }
+[data-look=graphite] {
+  --night:#28272d; --active:#494754; --base:#1d1d21; --layer:#2a2937;
+  --accent:#c5c6e7; --day:#413b79; --marker:#f4c884;
+}
+[data-look=ink] {
+  --night:#0b011a; --active:#2c1e76; --base:#100b1f; --layer:#211834;
+  --accent:#d1acff; --day:#472984; --marker:#d1acff;
+}
+[data-look=dusk] {
+  --night:#302d5a; --active:#504c88; --base:#242336; --layer:#32304a;
+  --accent:#c9c4ff; --day:#393188; --marker:#f7d2bb;
+}
+[data-look=ultra] {
+  --night:#261969; --active:#493ab3; --base:#14122b; --layer:#29254a;
+  --accent:#a9bcff; --day:#322284; --marker:#ffd08c;
+}
+[data-look=slate] {
+  --night:#2d2b41; --active:#464466; --base:#202029; --layer:#2e2d40;
+  --accent:#aed4f9; --day:#354889; --marker:#b4d7fb;
+}
+[data-look=terminal] {
+  --night:#0b011a; --active:#302d5a; --base:#101016; --layer:#242331;
+  --accent:#9ee3d6; --day:#185c60; --marker:#9ee3d6;
+}
+[data-look=cobalt] {
+  --night:#20145c; --active:#372c8c; --base:#12162a; --layer:#222745;
+  --accent:#a4c4ff; --day:#2b4097; --marker:#abc9ff;
+}
+:root {
+  --font: 'Golos Text Variable', 'Segoe UI', sans-serif;
+  --code: 'JetBrains Mono Variable', Consolas, monospace;
+  --r: 0;
+  color-scheme: light;
+  --paper:#fff; --panel:#f8f8fc; --ground:#f0f0f7;
+  --ink:#1d1c30; --ink-2:#44445b; --ink-3:#5c5b73; --hold:#68687e;
+  --rule:#dbdbe8; --rule-strong:#bebed0; --rule-soft:#eaeaf2;
+  --control:#9090a8; --grid:#e1e1ec; --grid-minor:#f3f3f8;
+  --pen:var(--day); --pen-dark:var(--night); --pen-on:#fff;
+  --pen-soft:color-mix(in srgb,var(--day) 9%,white);
+  --pen-ring:color-mix(in srgb,var(--day) 19%,transparent);
+  --ok:#137552; --warn:#935005; --bad:#b63229;
+  --note:#f2f1fc; --note-bad:#fff1ef; --note-ok:#eff9f4; --note-warn:#fff7e8;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --paper:var(--base); --panel:color-mix(in srgb,var(--base) 58%,var(--layer)); --ground:var(--layer);
+  --ink:#f0effa; --ink-2:#d0cfe2; --ink-3:#b3b1c9; --hold:#aaa8bc;
+  --rule:#464559; --rule-strong:#646279; --rule-soft:#38374a;
+  --control:#85849c; --grid:#45435b; --grid-minor:var(--layer);
+  --pen:var(--accent); --pen-dark:#eeebff; --pen-on:#15112a;
+  --pen-soft:color-mix(in srgb,var(--accent) 15%,var(--base));
+  --pen-ring:color-mix(in srgb,var(--accent) 28%,transparent);
+  --ok:#86d6a5; --warn:#f2c27e; --bad:#ffaaab;
+  --note:var(--layer); --note-bad:#38262b; --note-ok:#1e302c; --note-warn:#362e24;
+}
+[data-face="Golos Text"] { --font:'Golos Text Variable','Segoe UI',sans-serif; }
+[data-face="IBM Plex Sans"] { --font:'IBM Plex Sans Variable','Segoe UI',sans-serif; }
+[data-face="Manrope"] { --font:'Manrope Variable','Segoe UI',sans-serif; }
+[data-face="Onest"] { --font:'Onest Variable','Segoe UI',sans-serif; }
+[data-face="Roboto Condensed"] { --font:'Roboto Condensed Variable','Segoe UI',sans-serif; }
+[data-face="Commissioner"] { --font:'Commissioner Variable','Segoe UI',sans-serif; }
+[data-face="JetBrains Mono"] { --font:var(--code); }
+[data-face="Source Sans 3"] { --font:'Source Sans 3 Variable','Segoe UI',sans-serif; }
+[data-face="Системный"] { --font:'Segoe UI Variable Text','Segoe UI',Arial,sans-serif; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -72,7 +83,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-::selection { background: rgba(31, 90, 166, .2); }
+::selection { color:var(--pen-on); background:var(--pen); }
 a { color: var(--pen); text-underline-offset: 3px; text-decoration: none; }
 a:hover { color: var(--pen-dark); text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }

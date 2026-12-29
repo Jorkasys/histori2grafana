@@ -58,12 +58,22 @@ export function duplicate(scene,nodes) {
     const id=nextId(scene.nodes);
     ids.set(node.id,id);
     if (node.group&&!groups.has(node.group)) groups.set(node.group,nextId(scene.nodes,'group'));
-    const copy={...node,id,group:groups.get(node.group)??null};
+    const copy={...structuredClone(node),id,group:groups.get(node.group)??null};
     copies.push(copy);
     scene.nodes.push(copy);
   }
   const internal=scene.links.filter(e=>ids.has(e.start)&&ids.has(e.end));
-  for (const edge of internal) scene.links.push({...edge,start:ids.get(edge.start),end:ids.get(edge.end)});
+  const ref = id => ids.get(id) ?? id;
+  for (const copy of copies) {
+    for (const rule of [copy.visible_when,...(copy.colors||[])]) if (rule) rule.signal=ref(rule.signal);
+    if (copy.fill_from) copy.fill_from=ref(copy.fill_from);
+  }
+  for (const edge of internal) {
+    const link={...structuredClone(edge),start:ref(edge.start),end:ref(edge.end)};
+    if (link.active_when) link.active_when.signal=ref(link.active_when.signal);
+    if (link.direction_from) link.direction_from=ref(link.direction_from);
+    scene.links.push(link);
+  }
   translate(origin(copies),copies.some(n=>n.x>780)?-40:40,copies.some(n=>n.y>430)?-40:40);
   return copies;
 }

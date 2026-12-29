@@ -1,0 +1,80 @@
+/* Варианты типографики для навигации и таблиц */
+.rail .brand { font-size:16px; letter-spacing:-.045em; }
+.rail .brand img { flex:none; }
+.rail { border-right:1px solid #ffffff0f; }
+.rail .nav-group { font-size:12px; font-weight:500; letter-spacing:.015em; }
+.rail a[data-page] { font-size:14px; }
+.rail a[aria-current] { border-radius:6px; }
+.rail a[aria-current]::before { border-radius:4px; height:18px; }
+.bar #appearance-toggle { font-size:16px; font-weight:600; letter-spacing:-.03em; }
+[data-look=graphite] :is(.activity-log time,.facts dd,.fig .value),
+[data-look=ultra] :is(.activity-log time,.facts dd) { font-family:var(--code); font-size:.94em; }
+[data-look=ultra] .nav-group, [data-look=terminal] .nav-group {
+  text-transform:uppercase; font-size:11px; letter-spacing:.08em;
+}
+[data-look=terminal] .rail a[aria-current], [data-look=graphite] .rail a[aria-current] { border-radius:0; }
+[data-look=dusk] .rail a[aria-current], [data-look=ink] .rail a[aria-current] { border-radius:30px; }
+:is([data-look=dusk],[data-look=ink]) .rail a[aria-current]::before { display:none; }
+[data-look=ink] .page-head h1, [data-look=dusk] .page-head h1 { font-weight:750; letter-spacing:-.04em; }
+[data-look=ultra] .activity-log li, [data-look=terminal] .activity-log li { padding-block:6px; }
+[data-face="JetBrains Mono"] .rail .brand { font-size:14px; }
+[data-face="JetBrains Mono"] .rail a[data-page] { font-size:13px; gap:9px; }
+[data-face="JetBrains Mono"] .activity-log li { grid-template-columns:78px minmax(100px,.3fr) 1fr; }
+@media (min-width:1051px) {
+  [data-face="JetBrains Mono"] .workspace { --rail:236px; }
+}
+@media (max-width:600px) {
+  .bar #appearance-toggle, .bar #theme-toggle, .bar #menu, .bar #find { padding-inline:5px; }
+  [data-face="JetBrains Mono"] .activity-log li { grid-template-columns:78px 1fr; }
+}
+@media (max-width:390px) {
+  .bar #status-pill { min-width:0; max-width:128px; padding-inline:2px; overflow-wrap:anywhere; }
+  #grafana-link .icon { display:none; }
+}
+
+@media (min-width:1051px) and (max-height:980px) {
+  .rail-head { min-height:54px; }
+  .rail a[data-page] { min-height:34px; }
+  .rail .nav-group { padding-top:11px; }
+}
+@media (max-width:350px) {
+  .bar #find { padding-inline:2px; }
+}
+
+/* Предпросмотр остаётся на открытой рабочей странице. */
+#appearance {
+  margin:60px max(10px,2vw) auto auto; width:min(390px,calc(100vw - 20px));
+  max-height:calc(100dvh - 74px); overflow:auto; overscroll-behavior:contain;
+  color:var(--ink); background:var(--paper); border:1px solid var(--rule-strong);
+  border-radius:16px; padding:19px; box-shadow:0 12px 50px #09052140;
+  font:14px/1.4 'Golos Text Variable','Segoe UI',sans-serif;
+}
+#appearance::backdrop { background:transparent; }
+#appearance :is(header,footer,.type-specimen) { display:flex; align-items:center; gap:10px; }
+#appearance header { justify-content:space-between; }
+#appearance h2 { margin:0; font-size:19px; }
+#appearance header select { width:auto; font-size:13px; }
+#appearance fieldset { margin:14px 0; border:0; padding:0; min-width:0; }
+#appearance fieldset label {
+  display:grid; grid-template-columns:16px 31px 1fr auto; align-items:center;
+  gap:9px; padding:9px 7px; cursor:pointer; border-radius:7px;
+}
+#appearance fieldset label:hover { background:var(--panel); }
+#appearance fieldset label:has(:checked) { background:var(--pen-soft); }
+#appearance fieldset b { font-size:14px; font-weight:550; }
+#appearance fieldset small { color:var(--ink-2); font:13px var(--font); }
+#appearance fieldset span {
+  width:30px; height:21px; border-radius:4px; box-shadow:inset 0 0 0 1px #ffffff24;
+  background:linear-gradient(90deg,var(--night) 35%,var(--active) 35% 70%,var(--accent) 70%);
+}
+#appearance .type-specimen {
+  font:14px var(--font); font-variant-numeric:tabular-nums; justify-content:space-between;
+  flex-wrap:wrap; padding:14px 0; border-bottom:1px solid var(--rule);
+}
+#appearance footer { justify-content:flex-end; padding-top:14px; }
+@media(max-width:410px) {
+  #appearance { padding:12px; }
+  #appearance fieldset label { grid-template-columns:16px 27px 1fr; padding:6px; row-gap:1px; }
+  #appearance fieldset small { grid-column:3; }
+  #appearance h2 { font-size:16px; }
+}

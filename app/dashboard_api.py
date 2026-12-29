@@ -84,11 +84,12 @@ def store_board(folder, board, expected):
     return read_board(path)
 
 
-async def prepare(conn, body):
+async def prepare(conn, body, settings=None):
     if body.template == "diagram":
         if not body.diagram_id or not body.diagram_version or body.panels or body.user_copy:
             raise ValueError("Выберите сохранённую схему")
-        return await diagrams.dashboard(conn, body.diagram_id, body.diagram_version), None
+        port = settings.port if settings and settings.grafana_host in ("127.0.0.1", "localhost") else None
+        return await diagrams.dashboard(conn, body.diagram_id, body.diagram_version, port), None
     name = boards.TEMPLATES.get(body.template)
     if not name:
         raise ValueError("Выберите шаблон")
@@ -167,12 +168,7 @@ def router(db, folder: Path):
     async def publish(body: Publish, request: Request):
         try:
             async with db.acquire() as conn, conn.transaction():
-                board, detail = await prepare(conn, body)
-                if body.template == "diagram" and db.settings.grafana_host in ("127.0.0.1", "localhost"):
-                    url = (f"http://127.0.0.1:{db.settings.port}/#/diagrams?id={body.diagram_id}"
-                           f"&version={body.diagram_version}&at=" + "${__to:date:iso}")
-                    board["links"] = [{"type": "link", "title": "Схема на этой машине",
-                                       "url": url, "targetBlank": True}]
+                board, detail = await prepare(conn, body, db.settings)
                 if request.url.path.endswith("/preview"):
                     return {"uid":board["uid"], "title":board["title"],
                             "limitations":board.get("description", ""), "panels":[

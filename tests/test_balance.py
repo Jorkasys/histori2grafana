@@ -149,7 +149,19 @@ def test_balance_version_reload_and_visibility(test_settings):
         assert queued.status_code == 202, queued.text
         client.portal.call(jobs)
         assert client.portal.call(read) == pytest.approx(20)
+        node = dict(id=1,label="A",kind="object",x=0,y=0,source="tag",key=a,asset_id=asset)
+        diagram = client.post(root+"/diagrams",json={"scene":{"name":"A","nodes":[node]}}).json()
+        url = root+"/diagrams/"+str(diagram["diagram_id"])+"/details"
+        params = dict(version=1,node_id=1,at=END.isoformat())
+        card = client.get(url,params=params).json()
+        assert {t["tag_id"] for t in card["tags"]} == {a,b}
+        balance, = card["balances"]
+        assert balance["saved"] and balance["value"]==pytest.approx(20)
+        assert client.get(root+f"/balances/{key}/results/"+balance["job_id"]).is_success
+        assert client.get(url,params=dict(params,at=START.isoformat())).json()["balances"][0]["value"] is None
         client.portal.call(correct, b)
+        stale, = client.get(url,params=params).json()["balances"]
+        assert not stale["saved"] and stale["value"] is None
         assert client.portal.call(read) is None
         client.portal.call(jobs)
         assert client.portal.call(read) == pytest.approx(10)

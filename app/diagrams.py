@@ -5,10 +5,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from . import dashboards
+from . import dashboards, diagram_canvas as canvas_view
+from .diagram_details import details
 from .diagram_images import MAX_TOTAL, normalize_image
+from .diagram_rules import Color, ColorRule, Condition, Key, evaluate, numeric_signals
 
-Key = Annotated[int, Field(gt=0, le=2147483647)]
 Title = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[^<>$\[\]\p{Cc}]+$")]
 
 
@@ -32,13 +33,17 @@ class DraftNode(Strict):
     group: Key | None = None
     x: int = Field(ge=0, le=820)
     y: int = Field(ge=0, le=470)
-    color: str = Field(default="#237eb3", pattern=r"^#[a-fA-F0-9]{6}$")
+    color: Color = "#237eb3"
+    colors: list[ColorRule] = Field(default_factory=list, max_length=5)
+    visible_when: Condition | None = None
+    fill_from: Key | None = None
     source: Literal["tag", "calc", "state"] | None = None
     key: Key | None = None
     age: int = Field(default=300, ge=1, le=31536000)
     low: float = 0
     high: float = 100
     child: Key | None = None
+    asset_id: Key | None = None
 
     @model_validator(mode="after")
     def check_image(self):
@@ -56,6 +61,8 @@ class Node(DraftNode):
     def check(self):
         if self.kind == "image" and not self.image:
             raise ValueError("Выберите изображение")
+        if self.source == "state" and self.asset_id is not None:
+            raise ValueError("Для состояния объект уже задан источником")
         if bool(self.source) != bool(self.key):
             raise ValueError("Укажите источник значения")
         if self.high <= self.low or (self.kind == "gauge" and self.source == "state"):
@@ -66,6 +73,9 @@ class Node(DraftNode):
 class Link(Strict):
     start: Key
     end: Key
+    active_when: Condition | None = None
+    direction_from: Key | None = None
+    deadband: float = Field(default=0, ge=0)
 
 
 class Drawing(Strict):
@@ -104,6 +114,11 @@ class Drawing(Strict):
 class Scene(Drawing):
     name: Title
     nodes: list[Node] = Field(min_length=1, max_length=48)
+
+    @model_validator(mode="after")
+    def check_rules(self):
+        numeric_signals(self)
+        return self
 
     def visible(self):
         nodes = [n for layer in self.layers if layer.visible for n in self.nodes if n.layer == layer.id]
@@ -146,19 +161,22 @@ async def discard(conn, owner, ref, diagram_id=None, version=None):
 
 
 async def check_refs(conn, scene, key):
-    scales = [n.key for n in scene.nodes if n.kind == "gauge" and n.source == "tag"]
+    numeric = numeric_signals(scene)
+    scales = [n.key for n in scene.nodes if (n.kind == "gauge" or n.id in numeric) and n.source == "tag"]
     if scales and await conn.fetchval(
             "SELECT EXISTS(SELECT FROM tag WHERE tag_id=ANY($1::int[]) AND datatype='string')", scales):
-        raise HTTPException(422, "Для шкалы выберите числовой тег")
+        raise HTTPException(422, "Для шкалы или числового правила нужен числовой тег")
     for source, table, column in (("tag", "tag", "tag_id"), ("calc", "calculation", "calculation_id"),
                                   ("state", "asset", "asset_id"), ("child", "diagram", "diagram_id")):
         ids = {n.child for n in scene.nodes if n.child} if source == "child" else {
             n.key for n in scene.nodes if n.source == source}
+        if source == "state":
+            ids.update(n.asset_id for n in scene.nodes if n.asset_id)
         if source == "child" and key in ids:
             raise HTTPException(422, "Схема ссылается на себя")
         if ids and len(ids) != await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE {column}=ANY($1::int[])", list(ids)):
-            raise HTTPException(422, "Источник значения или дочерняя схема не найдены")
+            raise HTTPException(422, "Источник, объект или дочерняя схема не найдены")
 
 
 async def load(conn, key, version=None):
@@ -193,7 +211,7 @@ def sample(node):
             ORDER BY ends_at DESC LIMIT 1"""
     return f"""
         SELECT least(t.at,ends_at) AS ts, name AS val, kind AS status
-        FROM h2g_events WHERE asset_id={node.key} AND starts_at<=t.at
+        FROM h2g_events WHERE asset_id={node.key} AND kind<>'alarm' AND starts_at<=t.at
           AND (ends_at>t.at OR (active AND t.at-ends_at<interval '90 seconds'))
         ORDER BY starts_at DESC LIMIT 1"""
 
@@ -216,14 +234,9 @@ def snapshot_sql(scene, *, canvas=False):
         ) r{i} ON true""")
         status = f"coalesce(r{i}.status,'missing')"
         value = f"CASE WHEN {status} IN ('good','run','wait','stop','alarm','other') THEN r{i}.val"
-        if canvas:
-            value += f""" WHEN {status}='stale' THEN 'Устарело'
-                          WHEN {status}='bad' THEN 'Плохое качество'
-                          WHEN {status}='unsynced' THEN 'Задержка' ELSE '—'"""
-        else:
-            fields.extend([f"{status} AS s{i}", f"r{i}.ts AS t{i}"])
-        fields.append(f"{value} END AS n{i}")
-    return "SELECT " + ", ".join(fields) + f" FROM (SELECT {at} AS at) t " + "\n".join(joins)
+        fields.extend([f"{status} AS s{i}", f"r{i}.ts AS t{i}", f"{value} END AS n{i}"])
+    query = "SELECT " + ", ".join(fields) + f" FROM (SELECT {at} AS at) t " + "\n".join(joins)
+    return canvas_view.projection(scene, query) if canvas else query
 
 
 def canvas_boxes(scene):
@@ -232,15 +245,17 @@ def canvas_boxes(scene):
     nodes = {n.id: n for n in scene.nodes}
     for n in scene.nodes:
         boxes[n.id] = {
-            "name": f"Блок {n.id}", "type": "rectangle",
+            "name": f"Блок {n.id}", "type": "ellipse" if n.kind in ("circle", "ellipse") else "rectangle",
             "placement": {"top": n.y, "left": n.x, "width": 180, "height": 90},
             "config": {"text": {"mode": "fixed", "fixed": ""}},
             "background": {"color": {"fixed": "transparent"}},
-            "border": {"color": {"fixed": n.color}, "width": 1 if n.kind != "label" else 0},
+            "border": {"color": canvas_view.node_color(n), "width": 2 if n.kind != "label" else 0},
             "connections": [],
         }
     for edge in scene.links:
         a, b = nodes[edge.start], nodes[edge.end]
+        bound = canvas_view.dynamic(edge, nodes)
+        name = f"{a.id}_{b.id}"
         dx, dy = b.x - a.x, b.y - a.y
         if abs(dx) >= 205 or dy == 0:
             x, y = (1 if dx >= 0 else -1), 0
@@ -249,13 +264,15 @@ def canvas_boxes(scene):
         boxes[a.id]["connections"].append({
             "source": {"x": x, "y": y}, "target": {"x": -x, "y": -y},
             "targetName": boxes[b.id]["name"], "path": "straight",
-            "color": {"fixed": "#758DA1"}, "size": {"fixed": 2, "min": 1, "max": 10},
-            "direction": {"mode": "fixed", "fixed": "forward"},
+            "color": {"field": f"e{name}"} if bound else {"fixed": canvas_view.LINE},
+            "size": {"fixed": 2, "min": 1, "max": 10},
+            "direction": ({"mode": "field", "field": f"d{name}", "fixed": "none"} if bound
+                          else {"mode": "fixed", "fixed": "forward"}),
         })
     return list(boxes.values())
 
 
-async def dashboard(conn, key, version):
+async def dashboard(conn, key, version, local_port=None):
     latest = await load(conn, key)
     if latest["version"] != version:
         raise HTTPException(409, "Схема изменилась. Сначала откройте последнюю версию.")
@@ -266,23 +283,47 @@ async def dashboard(conn, key, version):
     panel = dashboards.panel(f"{scene.name} · версия {version}", snapshot_sql(scene, canvas=True),
                              "canvas", height=19)
     panel["options"]["zoomToContent"] = True
-    elements = canvas_boxes(scene)
-    for n in scene.nodes:
-        for reading in ([False, True] if n.source else [False]):
+    url = f"http://127.0.0.1:{local_port}/#/diagrams?id={key}&version={version}&at=" + "${__to:date:iso}"
+    boxes = canvas_boxes(scene)
+    elements = boxes.copy()
+    for n, box in zip(scene.nodes, boxes):
+        if local_port:
+            box["links"] = [{"title": "Открыть в приложении", "url": f"{url}&node={n.id}",
+                             "targetBlank": True, "oneClick": True}]
+        has_value = n.source or n.fill_from
+        for reading in ([False, True] if has_value else [False]):
             name = ("Значение " if reading else "Подпись ") + str(n.id)
-            text = ({"mode": "field", "field": f"n{n.id}"} if reading
+            field = f"n{n.id}" if reading else f"l{n.id}" if n.visible_when else None
+            text = ({"mode": "field", "field": field} if field
                     else {"mode": "fixed", "fixed": n.label})
             top = n.y + (38 if reading else 0)
             elements.append({
                 "name": name, "type": "metric-value",
-                "placement": {"top": top, "left": n.x, "width": 180, "height": 42 if n.source else 90},
+                "placement": {"top": top, "left": n.x, "width": 180, "height": 42 if has_value else 90},
                 "config": {"text": text, "size": 20 if reading else 16,
-                           "color": {"fixed": "text" if reading else n.color}}})
+                           "color": {"fixed": "text"} if reading else canvas_view.node_color(n)}})
+            if local_port:
+                elements[-1]["links"] = box["links"]
     panel["options"]["root"]["elements"] = elements
+    canvas_view.configure(panel, scene)
     board = dashboards.build(f"h2g-diagram-{key}", title, "diagram", [panel])
-    board["description"] = ("Canvas показывает блоки, прямые связи и значения на конец выбранного периода. "
-                            "Изображения, фигуры, шкалы, цвета состояний и переходы доступны в приложении.")
+    board["description"] = canvas_view.description(scene)
+    if local_port:
+        board["links"] = [{"type": "link", "title": "Схема на этой машине",
+                           "url": url, "targetBlank": True}]
+        board["description"] += " Нажмите на элемент, чтобы открыть его в приложении на этой машине."
+    else:
+        board["description"] += " Полная схема доступна в локальном приложении."
+    panel["description"] = board["description"]
     return board
+
+
+async def read_snapshot(conn, scene, at):
+    visible = scene.visible()
+    await conn.execute("SET LOCAL statement_timeout='5s'")
+    data = dict(await conn.fetchrow(snapshot_sql(visible), at))
+    data["visual"] = evaluate(visible, data)
+    return data
 
 
 def router(db):
@@ -300,6 +341,12 @@ def router(db):
                 SELECT diagram_id, version, name, created_at FROM diagram
                 JOIN diagram_version USING(diagram_id,version) ORDER BY created_at DESC, diagram_id
             """)]}
+
+    @api.post("/preview")
+    async def preview(scene: Scene, at: AwareDatetime | None = Query(None)):
+        async with db.acquire() as conn, conn.transaction():
+            await check_refs(conn, scene, None)
+            return await read_snapshot(conn, scene, at)
 
     @api.post("/images")
     def prepare_image(body: ImageImport):
@@ -372,9 +419,22 @@ def router(db):
     @api.get("/{key}/snapshot")
     async def snapshot(key: Key, version: Key, at: AwareDatetime | None = Query(None)):
         async with db.acquire() as conn, conn.transaction():
-            scene = Scene.model_validate((await load(conn, key, version))["scene"]).visible()
+            scene = Scene.model_validate((await load(conn, key, version))["scene"])
+            return await read_snapshot(conn, scene, at)
+
+    @api.get("/{key}/details")
+    async def inspect_node(key: Key, version: Key, node_id: Key, at: AwareDatetime):
+        async with db.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
             await conn.execute("SET LOCAL statement_timeout='5s'")
-            return dict(await conn.fetchrow(snapshot_sql(scene), at))
+            scene = Scene.model_validate((await load(conn, key, version))["scene"]).visible()
+            node = next((n for n in scene.nodes if n.id == node_id), None)
+            if not node:
+                raise HTTPException(404, "Элемент схемы недоступен")
+            if node.visible_when:
+                data = await read_snapshot(conn, scene, at)
+                if data["visual"]["nodes"][str(node_id)]["visible"] is False:
+                    raise HTTPException(404, "Элемент скрыт на выбранный момент")
+            return await details(conn, node, at)
 
     async def save(key, body, request):
         async with db.acquire() as conn, conn.transaction():

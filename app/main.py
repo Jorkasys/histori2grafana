@@ -29,6 +29,7 @@ from .sync import Copier
 from .calendar_api import calendar_router
 from .calculation_api import router as calculation_router
 from .balance_api import router as balance_router
+from .asset_links import router as asset_link_router
 from .dashboard_api import router as dashboard_router
 from .diagrams import router as diagram_router
 from .event_api import router as event_router
@@ -47,7 +48,8 @@ class WebFiles(StaticFiles):
     def lookup_path(self, path):
         name = Path(path).as_posix()
         if name in {"index.html", "favicon.svg", "help/scripts.html", "help/guide.css"} or re.fullmatch(
-                r"(?:(?:js|vendor)/)?[A-Za-z0-9._-]+\.(?:js|css)", name):
+                r"(?:(?:js|vendor)/)?[A-Za-z0-9._-]+\.(?:js|css)", name) or re.fullmatch(
+                r"vendor/fonts/(?:fonts\.css|LICENSE\.txt|[a-z0-9-]+-(?:latin|cyrillic)-wght-normal\.woff2)", name):
             return super().lookup_path(path)
         return "", None
 
@@ -138,6 +140,7 @@ def create_app(settings: Settings | None = None, *, historian_factory=None,
     app.include_router(calendar_router(db))
     app.include_router(calculation_router(db))
     app.include_router(balance_router(db))
+    app.include_router(asset_link_router(db))
     app.include_router(dashboard_router(db, Path(settings.dashboards_dir)))
     app.include_router(event_router(db))
     app.include_router(diagram_router(db))

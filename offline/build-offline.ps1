@@ -177,7 +177,7 @@ function CopyApp([string]$Target) {
     New-Item -ItemType Directory -Force "$Target\docs" | Out-Null
     New-Item -ItemType Directory -Force "$Target\docs\img" | Out-Null
     Copy-Item "$Project\docs\img\overview.png" "$Target\docs\img\overview.png"
-    foreach ($name in 'ROADMAP.md', 'OFFLINE.md', 'SCRIPTS.md', 'TIMESCALEDB.md', 'INSTALL.md', 'SHIFTS.md', 'CALCULATIONS.md', 'BALANCES.md', 'DASHBOARDS.md', 'EVENTS.md', 'INTERFACE.md', 'DIAGRAMS.md', 'ACCESS.md') {
+    foreach ($name in 'ROADMAP.md', 'OFFLINE.md', 'SCRIPTS.md', 'TIMESCALEDB.md', 'INSTALL.md', 'SHIFTS.md', 'CALCULATIONS.md', 'BALANCES.md', 'DASHBOARDS.md', 'EVENTS.md', 'INTERFACE.md', 'DIAGRAMS.md', 'ASSET_LINKS.md', 'ACCESS.md') {
         Copy-Item "$Project\docs\$name" "$Target\docs\$name"
     }
 }

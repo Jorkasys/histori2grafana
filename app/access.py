@@ -33,16 +33,16 @@ ENGINEERING = {
 }
 for method, paths in {
     "GET": """tag-profiles/{tag_id} quality/{tag_id} calendars/{key}/versions
-              assets materials balances balances/{key} balances/{key}/versions
+              assets asset-links asset-links/{key}/versions materials balances balances/{key} balances/{key}/versions
               balances/{key}/results balances/{key}/results/{job_id}
               calculations calculations/{key}/jobs calculations/{key}/versions
-              dashboards diagrams diagrams/drafts/{key} diagrams/{key} diagrams/{key}/snapshot diagrams/{key}/versions
+              dashboards diagrams diagrams/drafts/{key} diagrams/{key} diagrams/{key}/snapshot diagrams/{key}/details diagrams/{key}/versions
               events events/{asset}/comments states states/{asset}/versions""",
-    "POST": """calendars calendars/{key}/versions assets materials materials/{key}/properties
+    "POST": """calendars calendars/{key}/versions assets asset-links materials materials/{key}/properties
                balances balances/preview calculations calculations/{key}/jobs
-               calculations/{key}/jobs/{job_id}/cancel dashboards dashboards/preview diagrams diagrams/drafts diagrams/images
+               calculations/{key}/jobs/{job_id}/cancel dashboards dashboards/preview diagrams diagrams/drafts diagrams/images diagrams/preview
                states events/recalculate events/{key}/comments""",
-    "PUT": """tag-profiles/{tag_id} calendars/{key}/archive assets/{key} balances/{key}
+    "PUT": """tag-profiles/{tag_id} calendars/{key}/archive assets/{key} asset-links/{key} asset-links/{key}/archive balances/{key}
               calculations/{key} calculations/{key}/enabled diagrams/{key} diagrams/drafts/{key}""",
 }.items():
     ENGINEERING.update((method, "/api/v2/" + path) for path in paths.split())

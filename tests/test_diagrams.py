@@ -24,6 +24,11 @@ def test_schemes(test_settings, tmp_path):
         await db.write_window([b], START, END, [(START+timedelta(seconds=1), b, 4, None, 0)])
         return a, b
 
+    async def remote(key):
+        from app.diagrams import dashboard
+        async with db.acquire() as conn:
+            return await dashboard(conn, key, 1)
+
     async def reader(query):
         async with db.acquire() as conn, conn.transaction():
             await conn.execute("SET LOCAL ROLE h2g_test_reader")
@@ -55,9 +60,16 @@ def test_schemes(test_settings, tmp_path):
         assert client.post(publish+"/preview",json=spec).json()["limitations"]
         board = client.post(publish,json=spec).json()
         panel = json.loads((folder/(board["uid"]+".json")).read_text("utf8"))["panels"][0]
+        external = client.portal.call(remote,key)
+        assert not external.get("links")
+        assert not any(e.get("links") for e in external["panels"][0]["options"]["root"]["elements"])
         assert panel["type"] == "canvas"
         boxes = panel["options"]["root"]["elements"]
         assert boxes[0]["connections"][0]["targetName"] == boxes[1]["name"]
+        for element in boxes:
+            link, = element["links"]
+            assert link["oneClick"] and link["targetBlank"]
+            assert link["url"].endswith("&version=1&at=${__to:date:iso}&node="+element["name"].split()[-1])
         row = client.portal.call(reader,panel["targets"][0]["rawSql"])
         assert (row["n1"],row["n2"]) == ("0","4")
         assert client.post(publish,json=spec).status_code == 409

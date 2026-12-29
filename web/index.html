@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="workspace.css">
   <link rel="stylesheet" href="diagrams.css">
+  <link rel="stylesheet" href="appearance.css">
 </head>
 <body class="workspace locked">
   <main id="entry">Загрузка…</main>
@@ -35,11 +36,33 @@
       </button>
       <button class="status" id="status-pill" type="button" title="Открыть копирование">Проверка…</button>
       <a id="profile" href="#/account" title="Профиль и выход"></a>
+      <button id="appearance-toggle" type="button" aria-haspopup="dialog" aria-controls="appearance" aria-label="Оформление" title="Оформление и шрифт">Аа</button>
       <button id="theme-toggle" type="button" aria-pressed="false" aria-label="Тёмная тема"></button>
       <a id="grafana-link" target="_blank" rel="noopener" title="Открыть Grafana в новой вкладке">Grafana</a>
     </header>
     <main class="content" id="view" tabindex="-1"></main>
   </div>
+  <dialog id="appearance" aria-labelledby="appearance-heading">
+    <form>
+      <header>
+        <h2 id="appearance-heading">Оформление</h2>
+        <select name="brightness" aria-label="Режим темы">
+          <option value="auto">Как в системе</option>
+          <option value="light">Светлая</option>
+          <option value="dark">Тёмная</option>
+        </select>
+      </header>
+      <fieldset><legend class="sr-only">Вариант оформления</legend></fieldset>
+      <label class="field">Шрифт интерфейса
+        <select name="typeface"><option value="">Из оформления</option></select>
+      </label>
+      <div class="type-specimen">Данные за смену <b>1 248,75</b> <time>09:36:51</time></div>
+      <footer>
+        <button data-cancel type="button">Отмена</button>
+        <button class="primary" type="submit">Применить</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="finder" aria-label="Быстрый переход">
     <form method="dialog">
       <input type="search" aria-label="Найти раздел" placeholder="Название раздела" autocomplete="off" autofocus>

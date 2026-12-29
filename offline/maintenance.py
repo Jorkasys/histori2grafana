@@ -33,7 +33,8 @@ CONFIG_TABLES = ("app_setting", "script", "script_script_id_seq", "tag", "tag_ta
                  "material_property", "balance_version", "balance_component",
                  "event_rule", "event_input", "diagram", "diagram_diagram_id_seq", "diagram_version",
                  "user_account", "user_account_user_id_seq", "audit_log", "audit_log_id_seq",
-                 "diagram_draft", "diagram_draft_draft_id_seq")
+                 "diagram_draft", "diagram_draft_draft_id_seq",
+                 "asset_link", "asset_link_link_id_seq", "asset_link_version")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 reserved_path = getattr(os.path, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 

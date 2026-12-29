@@ -18,6 +18,7 @@ MIGRATIONS = (
     (9, "diagrams", ROOT / "sql" / "009_diagrams.sql"),
     (10, "access", ROOT / "sql" / "010_access.sql"),
     (11, "diagram_drafts", ROOT / "sql" / "011_diagram_drafts.sql"),
+    (12, "asset_links", ROOT / "sql" / "012_asset_links.sql"),
 )
 
 

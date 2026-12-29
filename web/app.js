@@ -9,6 +9,7 @@ import { tagsPage } from './js/tags.js';
 import { systemPage } from './js/system.js';
 import { calendarPage } from './js/calendar.js';
 import { calculationsPage } from './js/calculations.js';
+import { linksPage } from './js/asset_links.js';
 import { balancesPage } from './js/balances.js';
 import { boardsPage } from './js/boards.js';
 import { diagramsPage } from './js/diagrams.js';
@@ -22,6 +23,7 @@ let selectPage;
 const PAGES = {
   account:accountPage, users:usersPage,
   overview: overviewPage,
+  links: linksPage,
   assets: view => balancesPage(view, 'assets'),
   materials: view => balancesPage(view, 'materials'),
   diagrams: view => diagramsPage(view, hash => {
@@ -45,7 +47,7 @@ const STATES = {
 const TITLES = {
   account:'Мой профиль', users:'Пользователи',
   overview: 'Обзор', assets: 'Объекты', materials: 'Материалы',
-  diagrams: 'Схемы',
+  links: 'Связи объектов', diagrams: 'Схемы',
   events: 'Состояния и события',
   boards: 'Панели Grafana',
   connection: 'Подключение', loading: 'Копирование', charts: 'Графики', scripts: 'Скрипты',

@@ -14,7 +14,6 @@ export const HEIGHTS = { low: 170, normal: 260, high: 420 };
 const DRAWS = [['steps', 'ступени'], ['line', 'линия'], ['points', 'точки']];
 const WIDTHS = [[1, 'тонкая'], [1.6, 'обычная'], [2.6, 'толстая']];
 const LOOKS = 'looks';
-const FONT = '12px "Segoe UI", Arial, sans-serif';
 
 // Подписи оси времени по-русски, 24 часа: на коротких периодах с секундами,
 // на длинных с датой
@@ -42,7 +41,7 @@ function valueTicks(_u, splits) {
 
 function axisSize(u, values) {
   const longest = Math.max(0, ...(values || []).map((v) => String(v).length));
-  return Math.max(36, longest * 7 + 16);
+  return Math.max(36, longest * 8 + 16);
 }
 
 function autoRange(min, max) {
@@ -188,6 +187,7 @@ export class Trend {
       }
     };
     document.addEventListener('theme-change', this.onTheme);
+    document.fonts.addEventListener('loadingdone', this.onTheme);
   }
 
   addTool(node) {
@@ -301,6 +301,7 @@ export class Trend {
     clear(this.body);
     const paths = { steps: uPlot.paths.stepped({ align: 1 }), line: uPlot.paths.linear() };
     const css = getComputedStyle(this.node);
+    const font = '12px '+css.fontFamily;
     const axisColor = css.getPropertyValue('--ink-3').trim();
     const grid = css.getPropertyValue('--grid').trim();
     this.minor = css.getPropertyValue('--grid-minor').trim();
@@ -310,7 +311,7 @@ export class Trend {
       x: { time: true, range: (_u, min, max) => (this.window ? [...this.window] : [min, max]) },
     };
     const axes = [{
-      scale: 'x', stroke: axisColor, font: FONT, size: 30, space: 70, values: timeTicks,
+      scale: 'x', stroke: axisColor, font, size: 30, space: 70, values: timeTicks,
       grid: { stroke: grid, width: 1 }, ticks: { stroke: grid, width: 1, size: 4 },
     }];
     this.scaleKeys.forEach((key, i) => {
@@ -322,7 +323,7 @@ export class Trend {
           : bool ? [-0.25, 1.25] : autoRange(min, max)),
       };
       const axis = {
-        scale: key, side: i % 2 ? 1 : 3, font: FONT, values: valueTicks, size: axisSize,
+        scale: key, side: i % 2 ? 1 : 3, font, values: valueTicks, size: axisSize,
         stroke: several ? first.color : axisColor,
         grid: { show: i === 0, stroke: grid, width: 1 },
         ticks: { stroke: grid, width: 1, size: 4 },
@@ -699,6 +700,7 @@ export class Trend {
 
   destroy() {
     document.removeEventListener('theme-change', this.onTheme);
+    document.fonts.removeEventListener('loadingdone', this.onTheme);
     this.observer.disconnect();
     if (this.plot) this.plot.destroy();
     this.plot = null;

@@ -1,4 +1,4 @@
-import { clear, el, get, post, put, fail, toast, num, confirmDialog } from './core.js';
+import { clear, el, hashParams, get, post, put, fail, toast, num, confirmDialog } from './core.js';
 import { catalogueTable, table } from './system.js';
 import { PENS, Trend } from './trend.js';
 import { metricCards } from './metrics.js';
@@ -47,8 +47,9 @@ export async function balancesPage(view, tab = 'balance') {
     const editor = el('div', { class:'catalog-editor' });
     const names = new Map(items.map((a) => [a.asset_id,a]));
     const path = (a) => a.parent_id && names.has(a.parent_id) ? path(names.get(a.parent_id))+' / '+a.name : a.name;
-    panel.append(catalogueTable(['Область','Тип','Тегов'],
-      items.map((a) => [button(path(a), async () => { if (await leave()) edit(a); }), a.kind, a.tags.length])),
+    panel.append(catalogueTable(['Область','Тип','Тегов','Связи'],
+      items.map((a) => [button(path(a), async () => { if (await leave()) edit(a); }), a.kind, a.tags.length,
+        el('a',{href:'#/links?asset='+a.asset_id},'Открыть связи')])),
       editor);
     if (items.length) create('Новый объект', async () => { if (await leave()) edit(null); });
     function edit(a) {
@@ -107,11 +108,24 @@ export async function balancesPage(view, tab = 'balance') {
   }
 
   async function balances() {
+    const result = el('div',{});
+    const params=hashParams();
+    const id=params.get('balance'), job=params.get('job');
+    if (/^[1-9]\d{0,9}$/.test(id) && /^[1-9]\d{0,18}$/.test(job)) {
+      panel.append(el('a',{href:'#/balances'},'Все балансы'),result);
+      try {
+        const data=await get('/v2/balances/'+id+'/results/'+job);
+        if (Date.parse(data.end)<=Date.parse(params.get('at'))) {
+          drawResult(data,false);
+          result.prepend(el('p',{class:'hint'},'Баланс #'+id+' · версия '+data.version));
+        } else result.append(el('p',{},'Итог выходит за выбранный период.'));
+      } catch (e) { result.append(el('p',{},e.message)); }
+      return;
+    }
     const [list,assets,materials,calendars] = await Promise.all([
       get('/v2/balances'),get('/v2/assets'),get('/v2/materials'),get('/v2/calendars')]);
     if (tab !== 'balance') return;
     const editor = el('div',{ class:'catalog-editor' });
-    const result = el('div',{});
     const history = el('div',{});
     if (list.items.length) create('Новый баланс', () => open().catch(fail));
     panel.append(

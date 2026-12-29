@@ -1,4 +1,4 @@
-import { clear, el, icon, recall, remember } from './core.js';
+import { clear, el, icon, recall, remember, toast } from './core.js';
 
 const groups = [
   ['', [['overview', 'Обзор']]],
@@ -6,7 +6,7 @@ const groups = [
   ['Аналитика', [['charts', 'Графики'], ['scripts', 'Скрипты'], ['calculations', 'Расчёты']]],
   ['Производство', [['assets', 'Объекты'], ['materials', 'Материалы'], ['calendar', 'Календарь смен'],
     ['balances', 'Балансы'], ['events', 'События']]],
-  ['Цифровая тень', [['diagrams', 'Схемы']]],
+  ['Цифровая тень', [['diagrams', 'Схемы'], ['links', 'Связи объектов']]],
   ['Визуализация', [['boards', 'Панели Grafana']]],
 ];
 
@@ -25,6 +25,7 @@ const paths = {
   calendar: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h2m4 0h2m-8 3h2',
   balances: 'M12 3v17m-5 0h10M4 6h16M6 6l-4 9a5 5 0 0 0 8 0zM18 6l-4 9a5 5 0 0 0 8 0zM2 15h8m4 0h8',
   events: 'M2 12h5l3-9 4 18 3-9h5',
+  links: 'M3 9h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 12h3V6h3m-3 6v6h3',
   diagrams: 'M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M10 6h8v9',
   boards: 'M3 4h18v13H3zM12 17v4m-5 0h10M7 13v-2m5 2V8m5 5V6',
   system: 'M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z',
@@ -66,6 +67,7 @@ export function navigation(allowed) {
   byId('close-menu').append(icon('cross'));
   byId('find').prepend(glyph('find'));
   byId('grafana-link').append(icon('external'));
+  document.addEventListener('appearance-local-only',()=>toast('Браузер запретил сохранение. Оформление действует до перезагрузки.'));
   const theme = byId('theme-toggle');
   function labelTheme() {
     const dark = document.documentElement.dataset.theme === 'dark';
@@ -107,7 +109,7 @@ export function navigation(allowed) {
   const pages = [...available.flatMap(([, items]) => items), ...extra];
   if(allowed('system')) pages.push(['system','Система']);
   const aliases = {
-    diagrams:'редактор цифровая тень схема', tags:'паспорта тегов сигналов', boards:'дашборды', events:'состояния журнал простои',
+    links:'граф маршруты движения материалов', diagrams:'редактор цифровая тень схема', tags:'паспорта тегов сигналов', boards:'дашборды', events:'состояния журнал простои',
     system:'диагностика база данных', balances:'материальные балансы',
     calculations:'показатели задания', loading:'загрузка истории', connection:'historian',
   };

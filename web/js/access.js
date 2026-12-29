@@ -14,7 +14,7 @@ export function allowed(page) {
   if (page==='account' || role==='admin') return true;
   if (role==='viewer') return false;
   if (['charts','scripts'].includes(page)) return true;
-  return role==='engineer' && ['assets','materials','balances','events','tags','boards','calendar','calculations','diagrams'].includes(page);
+  return role==='engineer' && ['assets','materials','balances','events','tags','boards','calendar','calculations','diagrams','links'].includes(page);
 }
 
 const password = (current=false) => input('',{type:'password',required:true,maxlength:128,

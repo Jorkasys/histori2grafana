@@ -29,6 +29,65 @@ const sample = {
   calculations: { queue: { queued: 2, waiting: 1 }, last: { elapsed_ms: 43 } },
 };
 
+async function checkAppearance(page) {
+  const panel=page.locator('#appearance');
+  const open=()=>page.locator('#appearance-toggle').click();
+  const mode=panel.locator('[name=brightness]');
+  const face=panel.locator('[name=typeface]');
+  const root=page.locator('html');
+  const save=()=>panel.locator('[type=submit]').click();
+  const capture=async name=>{
+    await page.evaluate(()=>document.fonts.ready);
+    if (process.env.H2G_STYLES) await page.screenshot({path:process.env.H2G_STYLES+'/'+name+'.png'});
+  };
+  await open();
+  const looks=await panel.locator('[name=look]').evaluateAll(nodes=>nodes.map(n=>n.value));
+  assert.equal(looks.length,8);
+  await mode.selectOption('dark');
+  await panel.locator('[value=graphite]').check();
+  await face.selectOption('Onest');
+  assert.equal(await root.getAttribute('data-face'),'Onest');
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await root.getAttribute('data-look'),'indigo');
+  assert.equal(await root.getAttribute('data-theme'),'light');
+  for(const look of looks){
+    await open();
+    await panel.locator('[value='+look+']').check();
+    await mode.selectOption('dark');
+    await save();
+    await capture(look+'-dark');
+    const info=await page.evaluate(()=>{
+      const family=getComputedStyle(document.body).fontFamily.split(',')[0];
+      return [document.documentElement.dataset.look,document.fonts.check('14px '+family,'Архив 15:02'),
+        document.querySelector('.rail').scrollWidth<=document.querySelector('.rail').clientWidth,
+        document.documentElement.scrollWidth<=innerWidth];
+    });
+    assert.deepEqual(info,[look,true,true,true]);
+    await page.setViewportSize({width:375,height:720});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'width '+look);
+    await page.setViewportSize({width:1366,height:920});
+    await page.locator('#theme-toggle').click();
+    await capture(look+'-light');
+  }
+  await page.reload();
+  await page.locator('.spark').first().waitFor();
+  assert.equal(await root.getAttribute('data-look'),'cobalt');
+  await open();
+  await panel.locator('[value=indigo]').check();
+  await mode.selectOption('dark');
+  await capture('chooser');
+  await page.setViewportSize({width:375,height:720});
+  assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth));
+  await capture('phone');
+  await mode.selectOption('auto');
+  await save();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1366,height:920});
+  await page.reload();
+  await page.locator('.spark').first().waitFor();
+}
+
 async function test(page) {
   const unexpected = [];
   let server = 'A', fail = false;
@@ -48,14 +107,34 @@ async function test(page) {
     }
     if (url.hostname === '127.0.0.1' && route.request().method() === 'GET') {
       if (p === '/api/auth/me') return respond({user:{login:'A',role:'admin',user_id:1,csrf:'test'}});
-      if (p === '/api/info') return respond({ version:'2.0.3', grafana_port:3456 });
+      if (p === '/api/info') return respond({ version:'2.1.0', grafana_port:3456 });
       if (p === '/api/health') return respond({ database:'ok' });
       if (p === '/api/settings') return respond({ server, kind:'aveva', include:'' });
       if (p === '/api/status') return respond({ sources, copy:sources[0] });
       if (p === '/api/v2/system') return fail ? route.fulfill({ status:503 }) : respond(sample);
       if (p === '/api/sources') return respond({ items:sources });
       if (p === '/api/v2/diagrams') return respond({items:[]});
+      if (p === '/api/v2/diagrams/1') return respond({diagram_id:1,version:2,current_version:2,
+        scene:{name:'A',links:[],nodes:[
+          {id:1,label:'A',x:10,y:100,kind:'object',color:'#223344'},
+          {id:2,label:'B',x:400,y:100,kind:'value',color:'#334455',source:'calc',key:1,age:300,asset_id:1}]}});
+      if (p === '/api/v2/diagrams/1/versions') return respond({items:[{version:2}]});
+      if (p === '/api/v2/diagrams/1/snapshot') return respond({
+        sampled_at:url.searchParams.get('at'),n2:'0',s2:'good',t2:url.searchParams.get('at')});
+      if (p === '/api/v2/diagrams/1/details') return respond({node_id:2,at:url.searchParams.get('at'),
+        events:[],asset:{asset_id:1,name:'A',kind:'Объект',enabled:true},state:'C',
+        tags:[{tag_id:1,name:'A',source_id:'main'}],metrics:[],
+        history:[{ends_at:'2026-01-02T09:10:00Z',value:1},{ends_at:'2026-01-02T09:20:00Z',value:0}],
+        balances:[{name:'B',balance:true,calculation_id:3,job_id:'4',saved:true,value:0,unit:'kg',coverage:1,
+          ends_at:'2026-01-02T09:20:00Z'}]});
+      if (p === '/api/v2/balances/3/results/4') return respond({
+        version:1,current:true,start:'2026-01-02T09:00:00Z',end:'2026-01-02T09:20:00Z',unit:'kg',
+        quality:'GOOD',coverage:1,available_until:now-600,components:[],anomalies:[],warnings:[],
+        trace:[now-1800,now-600].map(time=>({time,inlet:1,outlet:1,stock:0,residual:0}))});
       if (p === '/api/v2/dashboards') return respond({items:[],metrics:[]});
+      if (p === '/api/v2/materials') return respond({items:[
+        {material_id:1,code:'A',name:'A',versions:[{effective:'2026-01-01',unit:'kg'}]}]});
+      if (p === '/api/v2/asset-links') return respond({items:[]});
       if (p === '/api/v2/assets') return respond({ items: Array.from({length:8}, (_, i) =>
         ({asset_id:i+1, name:'A'+i, tags:[], kind:'Область'})) });
       if (p === '/api/tags') return respond({ total:1, items:[{
@@ -78,6 +157,7 @@ async function test(page) {
   assert.equal(await page.locator('.activity-log li').count(), 9);
   assert.equal(await page.locator('.source-name').nth(1).getAttribute('href'), '#/loading?source=source_b');
   if (process.env.H2G_UI_PREVIEW) await page.screenshot({path:process.env.H2G_UI_PREVIEW});
+  await checkAppearance(page);
   fail = true;
   await click('.page-head button');
   await page.locator('.note.bad').waitFor();
@@ -109,6 +189,37 @@ async function test(page) {
   assert.deepEqual(layout.bottom,[[120,470],[440,270],[820,380]]);
   assert.deepEqual(layout.top,[[0,200],[320,0],[700,110]]);
   assert.deepEqual(layout.row,[[0,200],[350,200],[700,200]]);
+  const visuals = await page.evaluate(async () => {
+    const {duplicate} = await import('/js/diagram_layout.js');
+    const {draw,svg} = await import('/js/drawing.js');
+    const a={id:1,label:'A',kind:'object',x:10,y:30,source:'tag',key:1};
+    const b={id:2,label:'B',kind:'ellipse',x:210,y:30,fill_from:1,
+      colors:[{signal:1,op:'lt',value:'0',color:'#abcdef'}]};
+    const scene={nodes:[a,b],links:[{start:1,end:2,direction_from:1}]};
+    const canvas=svg('svg',{});
+    const render=(state,visible=true)=>{
+      draw(canvas,scene,new Set(),{s1:'good',n1:'-2',visual:{
+        nodes:{2:{visible,fill:0.25,color:'#abcdef'}},links:{'1:2':state}
+      }},false,false);
+      return canvas.querySelector('path[data-edge]');
+    };
+    const back=render('reverse').getAttribute('d');
+    const forward=render('forward').getAttribute('d');
+    const color=canvas.querySelector('[data-level]').getAttribute('fill');
+    const unknown=render('unknown').hasAttribute('marker-end');
+    const hidden=render('forward',false)===null&&!canvas.querySelector('g[data-id="2"]');
+    const copies=duplicate(scene,[a,b]);
+    copies[1].colors[0].value='5';
+    return {back,forward,color,unknown,hidden,refs:[copies[1].colors[0].signal,
+      copies[1].fill_from,scene.links[1].direction_from],original:b.colors[0].value};
+  });
+  assert.notEqual(visuals.back,visuals.forward);
+  assert.ok(!visuals.back.includes('V'));
+  assert.equal(visuals.color,'#abcdef');
+  assert.equal(visuals.unknown,false);
+  assert.equal(visuals.hidden,true);
+  assert.deepEqual(visuals.refs,[3,3,3]);
+  assert.equal(visuals.original,'0');
   const shapes = page.locator('.diagram-stage g[data-id]');
   assert.equal(await shapes.count(), 3);
   const position = await shapes.first().getAttribute('transform');
@@ -156,6 +267,19 @@ async function test(page) {
   await ready('assets');
   await page.locator('.catalogue input').fill('A5');
   assert.equal(await page.locator('tbody tr:visible').count(), 1);
+  await page.getByText('Открыть связи',{exact:true}).filter({visible:true}).click();
+  await ready('links');
+  await page.getByRole('button',{name:'Новая связь'}).click();
+  const linkField=name=>page.getByLabel(name,{exact:true});
+  assert.equal(await linkField('Начальный объект').inputValue(),'6');
+  await linkField('Метод').selectOption('counter');
+  await linkField('Правило счётчика').selectOption('wrap');
+  assert.equal(await linkField('Единица тега').inputValue(),'kg');
+  assert.ok(await linkField('Модуль').isEnabled());
+  await linkField('Метод').selectOption('flow');
+  assert.ok(await linkField('Модуль').isDisabled());
+  await page.locator('.catalog-editor').getByRole('button',{name:'Закрыть'}).click();
+  await page.locator('#modal-root .danger').click();
   await page.setViewportSize({width:375,height:720});
   await click('#menu');
   await page.keyboard.press('Escape');
@@ -177,6 +301,19 @@ async function test(page) {
   await page.locator('.modal .danger').click();
   assert.equal(await page.locator('.search-tags select').inputValue(), 'source_b');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.goto(base+'#/diagrams?id=1&version=2&node=2&at=2026-01-02T09:30:00Z');
+  await ready('diagrams');
+  await page.locator('.diagram-details svg').waitFor();
+  assert.equal(await page.locator('.detail-state').innerText(),'C');
+  await page.getByText('Балансы · 1',{exact:true}).click();
+  await page.getByText('Разобрать итог',{exact:true}).click();
+  await ready('balances');
+  await page.getByText('Сменный итог',{exact:true}).waitFor();
+  assert.equal(await page.locator('.catalogue').count(),0);
+  await page.goBack();
+  await page.locator('.diagram-details svg').waitFor();
+  assert.equal(await page.getByLabel('Элемент',{exact:true}).inputValue(),'2');
+  assert.ok((await page.getByLabel('Момент просмотра',{exact:true}).inputValue()).startsWith('2026-01-02T09:30'));
   server = '';
   await page.goto(base + '#/connection');
   await ready('connection');

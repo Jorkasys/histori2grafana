@@ -88,7 +88,7 @@ def test_reader_permissions(test_settings):
 
     async def verify():
         async with app.state.db.acquire() as conn:
-            for table in ("user_account","audit_log","diagram_draft","app_setting","script","tag","tag_value"):
+            for table in ("asset_link","asset_link_version","asset_link_current","user_account","audit_log","diagram_draft","app_setting","script","tag","tag_value"):
                 for privilege in ("SELECT","UPDATE","INSERT","DELETE","TRUNCATE"):
                     allowed = await conn.fetchval(
                         "SELECT has_table_privilege('h2g_test_reader', $1::text, $2::text)",table,privilege)
@@ -107,3 +107,10 @@ def test_public_files_exclude_local_attachments(tmp_path):
     web = WebFiles(directory=tmp_path)
     assert web.lookup_path("help/scripts.html")[1]
     assert web.lookup_path("help/img/A.png")[1] is None
+
+    fonts = tmp_path / "vendor" / "fonts"
+    fonts.mkdir(parents=True)
+    for name in ("fonts.css", "LICENSE.txt", "golos-text-cyrillic-wght-normal.woff2",
+                 "local.woff2", "local.txt", "local.js"):
+        (fonts/name).write_bytes(b"A")
+        assert bool(web.lookup_path("vendor/fonts/"+name)[1]) == (not name.startswith("local."))

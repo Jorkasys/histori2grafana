@@ -3,6 +3,8 @@ import { field, input, number, select, tagPicker, button, date } from './balance
 import { types, svg, draw, reading } from './drawing.js';
 import { normalizeScene, visibleScene, members, nextId, origin, translate, align, duplicate } from './diagram_layout.js';
 import { importImage, imageSize, checkSize } from './diagram_images.js';
+import { previewRules, ruleControls, ruleError, ruleReport, usedByRules } from './diagram_rules.js';
+import { inspectDetails } from './diagram_details.js';
 import { draftStore } from './diagram_drafts.js';
 
 const base = '/v2/diagrams';
@@ -40,6 +42,16 @@ export async function diagramsPage(view, setAddress) {
     draftMenu();
   });
   const multiple=el('input',{type:'checkbox'});
+  const panels=new Set();
+  function section(key,title,...body) {
+    const panel=el('details',{class:'diagram-rules',open:panels.has(key)},el('summary',{},title),...body);
+    panel.ontoggle=()=>{
+      if (!panel.isConnected) return;
+      if (panel.open) panels.add(key);
+      else panels.delete(key);
+    };
+    return panel;
+  }
   const head = el('div',{class:'page-head'});
   const tools = el('div',{class:'diagram-tools'});
   const canvas = svg('svg',{viewBox:'-6 -6 1012 572',role:'img','aria-label':'Поле схемы'});
@@ -121,6 +133,8 @@ export async function diagramsPage(view, setAddress) {
     });
   }
   function remove() {
+    const owner=usedByRules(scene,ids);
+    if (owner) return toast('Сначала измените зависимые правила элемента «'+owner+'»');
     edit(()=>{
       scene.nodes = scene.nodes.filter(a=>!ids.has(a.id));
       scene.links = scene.links.filter(e=>!ids.has(e.start)&&!ids.has(e.end));
@@ -240,11 +254,14 @@ export async function diagramsPage(view, setAddress) {
     }
   }
 
-  function inspect() {
+  function inspect(restoreScroll=0) {
     const n = chosen();
     drawLayers();
     clear(side);
-    const picker = select([['','Выберите элемент'],...visibleScene(scene).nodes.map(option)],selected || '');
+    if (!editing) rememberSelection();
+    const options=visibleScene(scene).nodes.map(a=>[a.id,option(a)[1]+
+      (!editing&&data.visual?.nodes?.[a.id]?.visible===false?' · скрыт':'')]);
+    const picker = select([['','Выберите элемент'],...options],selected || '');
     picker.onchange = () => { choose(scene.nodes.find(a=>a.id===Number(picker.value)),multiple.checked); paint(); inspect(); };
     side.append(field('Элемент',picker));
     if (editing) side.append(el('label',{class:'check'},multiple,'Выбирать несколько'));
@@ -255,16 +272,31 @@ export async function diagramsPage(view, setAddress) {
     if (!editing) {
       const current = reading(n,data);
       const time = data.sampled_at;
-      const end = Date.parse(time)/1000;
+      const hidden = data.visual?.nodes?.[n.id]?.visible===false;
+      const report=ruleReport(visibleScene(scene),data,n);
+      if (hidden) {
+        side.append(hint('Скрыт на выбранный момент'),report);
+        return;
+      }
       if (n.source) {
         const source = {tag:'Тег',calc:'Расчёт',state:'Объект'}[n.source];
         side.append(el('strong',{},current.text),hint('Отметка данных · '+date(data['t'+n.id])),
           hint(source+' · #'+n.key+' · допустимый возраст '+n.age+' с'));
       }
-      if (n.source==='tag' && time) side.append(el('a',{href:'#/charts?ids='+n.key+'&range=custom&from='+(end-86400)+'&to='+end},'График тега за сутки'));
-      if (n.source==='state' && time) side.append(el('a',{href:'#/events?asset='+n.key+'&at='+encodeURIComponent(time)},'Открыть события'));
-      if (n.child) side.append(el('a',{href:'#/diagrams?id='+n.child+'&at='+encodeURIComponent(instant())},'Перейти к схеме'));
-      if (!n.source&&!n.child) side.append(hint('Без привязки к данным'));
+      if (time) {
+        const end=Date.parse(time)/1000;
+        if (n.source==='tag') side.append(el('a',{href:'#/charts?ids='+n.key+'&range=custom&from='+(end-86400)+'&to='+end},'График тега за сутки'));
+        if (n.child) side.append(el('a',{href:'#/diagrams?'+new URLSearchParams({id:n.child,at:time})},'Перейти к схеме'));
+        if (n.asset_id || n.source) {
+          const area=el('div',{class:'detail-slot'},hint('Загрузка подробностей…'));
+          side.append(area);
+          inspectDetails(area,doc,n,time,inventory,section).then(()=>{
+            if (area.isConnected && restoreScroll) side.scrollTop=restoreScroll;
+          });
+        }
+      }
+      if (report.childElementCount) side.append(report);
+      else if (!n.source&&!n.child&&!n.asset_id) side.append(hint('Без привязки к данным'));
       return;
     }
     if (picked().some(a=>!editable(a.layer))) {
@@ -288,7 +320,10 @@ export async function diagramsPage(view, setAddress) {
     color.oninput = () => edit(()=>{n.color=color.value;},false);
     side.append(row(field('Подпись',label),field('Цвет',color)));
     const kind=select(Object.entries(types),n.kind);
-    kind.onchange=()=>edit(()=>{n.kind=kind.value; n.image=null;});
+    kind.onchange=()=>edit(()=>{
+      n.kind=kind.value; n.image=null;
+      if (!['object','ellipse','diamond'].includes(n.kind)) n.fill_from=null;
+    });
     side.append(field('Вид',kind));
     if (n.kind==='image') {
       const upload=el('input',{type:'file',accept:'.png,.jpg,.jpeg,.svg'});
@@ -308,22 +343,33 @@ export async function diagramsPage(view, setAddress) {
       if (n.image) side.append(button('Убрать изображение',()=>edit(()=>{n.image=null;})));
     }
     const source = select([['','Без данных'],['tag','Тег Historian'],['calc','Расчёт'],['state','Состояние объекта']],n.source);
-    source.onchange = () => edit(()=>{n.source=source.value||null;n.key=null;});
+    source.onchange = () => edit(()=>{
+      n.source=source.value||null;
+      n.key=null;
+      if (n.source==='state') {n.key=n.asset_id||null; n.asset_id=null;}
+    });
     side.append(field('Источник значения',source));
     if (n.source==='tag') {
       const tag = tagPicker('Тег',n.key,n.kind!=='gauge');
-      tag.input.onchange=()=>edit(()=>{n.key=tag.value();},false);
+      tag.input.onchange=()=>edit(()=>{n.key=tag.value();});
       side.append(tag.node, hint('Исходное значение из архива, без преобразований паспорта.'));
     } else if (n.source) {
       const items = n.source==='calc' ? inventory.metrics.map(m=>[m.calculation_id,m.name+' · #'+m.calculation_id])
         : assets.items.map(a=>[a.asset_id,a.name+' · #'+a.asset_id]);
-      bind(n.source==='calc'?'Расчёт':'Объект',select([['','Выберите из списка'],...items],n.key),'key',v=>Number(v)||null);
+      bind(n.source==='calc'?'Расчёт':'Объект',select([['','Выберите из списка'],...items],n.key),'key',v=>Number(v)||null,true);
+    }
+    if (n.source!=='state' && assets.items.length) {
+      const items=assets.items.map(a=>[a.asset_id,a.name+' · #'+a.asset_id]);
+      bind('Объект для детализации',select([['','Без объекта'],...items],n.asset_id),'asset_id',v=>Number(v)||null);
     }
     if (n.source) bind('Допустимый возраст, с',number(n.age,{min:1,step:1}),'age',Number);
     if (n.kind==='gauge') {
       bind('Минимум',number(n.low),'low',Number);
       bind('Максимум',number(n.high),'high',Number);
     }
+    const controls=ruleControls(scene,n,edit);
+    const total=(n.colors?.length||0)+Number(!!n.visible_when)+Number(!!n.fill_from);
+    side.append(section('node-'+n.id,'Правила отображения'+(total?' · '+total:''),controls.nodeRules()));
     const children = list.items.filter(a=>a.diagram_id!==doc?.diagram_id);
     if (children.length) bind('Переход к схеме', select([['','Нет'],...children.map(a=>[a.diagram_id,a.name+' · #'+a.diagram_id])],
       n.child),'child',v=>Number(v)||null);
@@ -337,8 +383,12 @@ export async function diagramsPage(view, setAddress) {
       };
       side.append(field('Соединить с',target));
     }
-    for (const edge of links) side.append(button('Убрать → '+scene.nodes.find(a=>a.id===edge.end).label,
-      ()=>edit(()=>{scene.links=scene.links.filter(l=>l!==edge);})));
+    for (const edge of links) {
+      const end=scene.nodes.find(a=>a.id===edge.end);
+      side.append(section('edge-'+n.id+'-'+edge.end,'Связь → '+end.label+' · '+end.id,
+        controls.linkRules(edge),
+        button('Удалить связь',()=>edit(()=>{scene.links=scene.links.filter(l=>l!==edge);}))));
+    }
     if (ids.size===1) selectionActions();
   }
 
@@ -394,15 +444,10 @@ export async function diagramsPage(view, setAddress) {
   }
   function open(next, restored=null) {
     doc=next;
-    if (doc && !restored) {
-      const query=new URLSearchParams({id:doc.diagram_id});
-      if (doc.version!==doc.current_version) query.set('version',doc.version);
-      if (stamp.value) query.set('at',instant());
-      setAddress('#/diagrams?'+query);
-    }
     scene=normalizeScene(next?.scene||blank());
     saved=JSON.stringify(scene);
     if (restored) scene=normalizeScene(restored.scene);
+    panels.clear();
     draft.reset(restored);
     editing=!doc||!!restored;
     active=scene.layers[0].id;
@@ -411,7 +456,7 @@ export async function diagramsPage(view, setAddress) {
     undo=[]; redo=[];
     render();
   }
-  async function save(copy=false) {
+  async function save(copy=false,preview=false) {
     if (!scene.name.trim() || !scene.nodes.length) return toast('Задайте название и добавьте элементы');
     if ([scene.name,...scene.nodes.map(n=>n.label)].some(t=>/[<>$\[\]]/.test(t))) {
       return toast('Уберите из подписей и названия символы < > $ [ ]');
@@ -427,10 +472,13 @@ export async function diagramsPage(view, setAddress) {
       choose(invalid); inspect(); paint();
       return toast('Проверьте подпись, источник, возраст данных и границы шкалы');
     }
+    const problem=ruleError(scene);
+    if (problem) return toast(problem);
+    if (!visibleScene(scene).nodes.length) return toast('Покажите хотя бы один слой с элементами');
+    if (preview) return previewRules(view,scene,stamp.value);
     if (!copy && doc && doc.version !== doc.current_version &&
         !await confirmDialog('Сохранить новую версию?', 'За основу взята версия '+doc.version+
           '. Текущая версия '+doc.current_version+' останется в истории.', 'Сохранить','primary')) return;
-    if (!visibleScene(scene).nodes.length) return toast('Покажите хотя бы один слой с элементами');
     await draft.wait();
     const ref=draft.ref();
     const payload={scene,draft:ref};
@@ -472,14 +520,29 @@ export async function diagramsPage(view, setAddress) {
       status.textContent='Данные недоступны · '+e.message;
     } finally { if (ticket===generation) pending=false; }
     paint();
-    const focused = document.activeElement;
-    if (side.contains(focused)) {
-      const current = reading(chosen() || {},data);
-      const text = side.querySelector('strong');
-      if (text) text.textContent = current.text;
-      const time = side.querySelector('.hint');
-      if (time && chosen()?.source) time.textContent = 'Отметка данных · '+date(data['t'+selected]);
-    } else inspect();
+    const hidden=Object.values(data.visual?.nodes||{}).filter(v=>v.visible===false).length;
+    if (hidden) status.textContent+=' · скрыто по условию '+hidden;
+    const picker=side.querySelector('select');
+    const focused=picker && document.activeElement===picker;
+    const top=side.scrollTop;
+    inspect(top);
+    if (focused) side.querySelector('select')?.focus({preventScroll:true});
+    side.scrollTop=top;
+  }
+
+  // При возврате из журнала, графика или дочерней схемы восстанавливаем именно открытый срез.
+  side.addEventListener('click',event=>{
+    if (!editing && !stamp.value && data.sampled_at && event.target.closest('a[href^="#/"]') &&
+        !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      rememberSelection(data.sampled_at);
+    }
+  });
+  function rememberSelection(frozenAt) {
+    if (editing || !doc) return;
+    const query=new URLSearchParams({id:doc.diagram_id,version:doc.version});
+    if (frozenAt || stamp.value) query.set('at',frozenAt || instant());
+    if (selected) query.set('node',selected);
+    setAddress('#/diagrams?'+query);
   }
 
   function render() {
@@ -507,7 +570,7 @@ export async function diagramsPage(view, setAddress) {
       const snap = el('input',{type:'checkbox',checked:grid,onchange:()=>{grid=snap.checked;paint();}});
       tools.append(name,addMenu,back,forward,el('label',{},snap,' Сетка'));
       status.textContent='Shift + щелчок для выбора нескольких элементов. Стрелки перемещают выделение.';
-      tools.append(button('Сбросить правки',()=>action(discard)));
+      tools.append(button('Предпросмотр',()=>action(()=>save(false,true))),button('Сбросить правки',()=>action(discard)));
       if (!doc && !draft.current()) head.append(button('В черновики',()=>action(async()=>{
         if (await proceed()) {
           if (list.items.length) open(await get(base+'/'+list.items[0].diagram_id));
@@ -611,7 +674,8 @@ export async function diagramsPage(view, setAddress) {
   }
   function before(e) { if (dirty()&&!draft.ready()) e.preventDefault(); }
   function visible() { if (!document.hidden&&!stamp.value) refresh(); }
-  choose(visibleScene(scene).nodes[0]);
+  const visibleNodes=visibleScene(scene).nodes;
+  choose(visibleNodes.find(n=>n.id===Number(params.get('node')))||visibleNodes[0]);
   render();
   const timer = setInterval(visible,15000);
   document.addEventListener('keydown',keys);
